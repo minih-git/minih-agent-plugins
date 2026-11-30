@@ -2665,18 +2665,29 @@ test("mark all read batches uncached mail and does not write for an empty inbox"
 test("mark all read rejects a changed UIDVALIDITY without changing server flags", async () => {
   const server = createFakeServer({ uidNext: 1 });
   const host = fakeHost({ instances: [oneAccount()], servers: { "mailbox#acc_1": server } });
-  const plugin = await loadWith(host);
+  let plugin = await loadWith(host);
   try {
     await waitForPolls(host);
     server.deliver(message({ uid: 1, messageId: "<stale-bulk>" }));
     host.emit("plugin:settingsChanged", {});
     await waitFor(async () => (await panel(plugin, "inbox.snapshot")).snapshot.messages.length === 1);
-    // Wait for that poll to finish before renumbering the mailbox: a check still in
-    // flight would re-select the inbox under the new era, purge the stale envelope
-    // first, and leave this action with nothing to refuse.
+    // Restart on the same folder, so the poll that runs next has nothing to list.
+    //
+    // Waiting for `phase === "connected"` while this plugin instance is running is
+    // not a sync point: `poke()` leaves the phase at `connected` from the earlier
+    // poll, so the wait returns at once and the poked poll is still in flight. That
+    // poll handles mail, and a cycle that handled mail schedules its follow-up
+    // immediately (this account's stagger is zero) — and a follow-up that starts
+    // after the renumbering re-lists the mailbox under the new era, which is right
+    // on its own but makes "the stale envelope is discarded" unassertable. A
+    // restarted watcher starts at `connecting` and reaches `connected` only when its
+    // poll is done, and that poll handled nothing, so the next one is a full
+    // interval away: the action below is then the only session in the window.
+    await plugin.onUnload();
+    plugin = await loadWith(host);
     await waitFor(
       async () => (await panel(plugin, "inbox.snapshot")).snapshot.accounts[0]?.status?.phase === "connected",
-      { label: "the poll that listed the message to finish" },
+      { label: "the quiet poll after the restart" },
     );
     server.uidValidity += 1;
     const result = await panel(plugin, "inbox.markAllRead");
@@ -3238,6 +3249,16 @@ test("a cached body under an envelope with no UIDVALIDITY is checked against the
     await waitFor(async () => (await panel(plugin, "inbox.snapshot")).snapshot.messages.length === 1, {
       label: "the reloaded list",
     });
+    // The list above comes from the saved state, which is there before the restarted
+    // watcher has dialled anything. Wait for its first poll to finish: it is the only
+    // other thing that opens a connection, and a poll that handled nothing leaves the
+    // next one a full interval away, so the opens counted below are this message's
+    // alone. (Without this, a background poll lands inside the measurement under load
+    // and the count is one too high.)
+    await waitFor(
+      async () => (await panel(plugin, "inbox.snapshot")).snapshot.accounts[0]?.status?.phase === "connected",
+      { label: "the first poll after the restart" },
+    );
     const stored = (await panel(plugin, "inbox.snapshot")).snapshot.messages[0];
     const fetchedBefore = server.bodyFetches.length;
 
