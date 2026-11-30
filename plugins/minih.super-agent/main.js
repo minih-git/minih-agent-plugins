@@ -2,9 +2,10 @@
 
 /**
  * Super Agent: a dispatch desk and a monitoring wall over the app's own task
- * ledger. No model, no conversation, no copy of a task row.
+ * ledger. The plugin runs no model of its own; 0.3.0's one-sentence dispatch asks
+ * the app for one completion, which is a parser, never a creator.
  *
- * The plugin process does three things and nothing else:
+ * The plugin process does four things and nothing else:
  *
  * - runs one resident service (`lib/store.js`) that keeps a snapshot of the
  *   redacted task list and the employee roster, merged live from the stage
@@ -13,6 +14,9 @@
  *   the floating orb — on one fixed channel with that snapshot, and performs the
  *   explicit actions they ask for (`tasks.create`, `tasks.send`, `tasks.stop`,
  *   `tasks.archive`);
+ * - turns one typed sentence into one task-card draft (`lib/dispatch.js`): one
+ *   roster read, one `pi.agent.complete`, strict parsing, and a value handed back
+ *   to the page. It never creates a task; the person still presses the button;
  * - keeps one small JSON file of its own: the unsent dispatch form, a highlight
  *   and a note per task, and which columns are collapsed.
  *
@@ -27,6 +31,7 @@ const path = require("node:path");
 
 const metaFile = require("./lib/meta");
 const { POLL_OPEN_MS, createTaskStore } = require("./lib/store");
+const dispatch = require("./lib/dispatch");
 const { answer, coded } = require("./lib/errors");
 
 /** The one contribution this plugin registers as a resident service. */
@@ -44,11 +49,13 @@ const CHANNEL = {
   flags: "super-agent.flags",
   columns: "super-agent.columns",
   draft: "super-agent.draft",
+  draftFromText: "super-agent.draft-from-text",
 };
 
 let host = null;
 let pluginId = "minih.super-agent";
 let store = null;
+let dispatcher = null;
 let meta = metaFile.emptyMeta();
 let metaPath = null;
 let writing = Promise.resolve();
@@ -157,6 +164,31 @@ function knownTask(taskId) {
 }
 
 /**
+ * One sentence in, one card out — and never a task.
+ *
+ * This is the only place the plugin asks a model anything. What comes back is
+ * checked against the roster by `lib/dispatch.js` and returned to the page as a
+ * draft; nothing here creates, continues or stops anything, so a model answer
+ * that tries to instruct the plugin has nowhere to land. The person still presses
+ * **Start the task**, and that goes through `createTask` above like any other form.
+ *
+ * The sentence is bounded before it is sent and is never written to the log: it is
+ * whatever the person was willing to type.
+ */
+async function draftFromText(payload) {
+  if (!dispatcher) throw coded("PLUGIN_NOT_LOADED", "the plugin is not loaded");
+  const raw = typeof payload?.text === "string" ? payload.text : "";
+  if (!raw.trim()) throw coded("INVALID_ARGUMENT", "text is required");
+  // Over the bound is refused rather than silently cut: a sentence whose second
+  // half is dropped would produce a card for the wrong thing.
+  if (Array.from(raw).length > dispatch.MAX_TEXT) {
+    throw coded("INVALID_ARGUMENT", `text must be at most ${dispatch.MAX_TEXT} characters`);
+  }
+  const result = await dispatcher.draft(raw.trim());
+  return { draft: result.draft, modelKey: result.modelKey, usage: result.usage };
+}
+
+/**
  * Page -> plugin.
  *
  * Every answer is a value, never a throw: the page maps `code` to a sentence in
@@ -207,6 +239,8 @@ async function onPanelInvoke(channel, payload) {
         await persist();
         return { ok: true, columns: meta.columns };
       }
+      case CHANNEL.draftFromText:
+        return { ok: true, ...(await draftFromText(payload)) };
       case CHANNEL.draft: {
         metaFile.writeDraft(meta, payload?.draft ?? null);
         await persist();
@@ -246,6 +280,35 @@ async function onCommand() {
   await host.ui.openPanel();
 }
 
+/**
+ * The dispatcher, wired to this host.
+ *
+ * `lib/dispatch.js` takes its three host calls as functions, so it can be tested
+ * without an app and so this file stays the only place that knows the plugin API's
+ * shape. A host without `agent.complete` or `models.list` is answered as
+ * `UNSUPPORTED` rather than as a crash: the manifest requires a version that has
+ * both, and a mismatch should say so.
+ */
+function createDispatcher() {
+  return dispatch.createDispatcher({
+    api: host.tasks,
+    complete: async (input) => {
+      if (typeof host.agent?.complete !== "function") {
+        throw coded("UNSUPPORTED", "this app version cannot run a completion for a plugin");
+      }
+      return host.agent.complete(input);
+    },
+    models: async (input) => {
+      if (typeof host.models?.list !== "function") {
+        throw coded("UNSUPPORTED", "this app version cannot list models for a plugin");
+      }
+      return host.models.list(input);
+    },
+    settings: () => host.plugin.getSettings(),
+    log,
+  });
+}
+
 async function onLoad() {
   host = globalThis.pi;
   pluginId = host?.plugin?.getId?.() ?? pluginId;
@@ -257,7 +320,10 @@ async function onLoad() {
     pluginId,
     log,
   });
-
+  // The one model call this plugin can make. `agent.complete` and `models.list`
+  // are declared in the manifest; a host older than that surface leaves them
+  // undefined, and the page reports `UNSUPPORTED` rather than failing obscurely.
+  dispatcher = createDispatcher();
   if (typeof host.services?.register === "function") {
     host.services.register({ id: SERVICE_ID, start: startService, stop: stopService });
   } else {
@@ -298,6 +364,9 @@ async function onUnload() {
   }
   subscriptions = [];
   stopService();
+  // A completion still in flight is dropped with the plugin: its answer would
+  // belong to a page that no longer exists.
+  dispatcher = null;
   store = null;
   // Waiting for the queue means a reload, or a test that removes the data
   // folder, cannot catch a write half way.

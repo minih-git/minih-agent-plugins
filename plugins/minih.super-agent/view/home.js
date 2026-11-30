@@ -17,18 +17,22 @@ import { filterTasks, groupByEmployee, stageLabel, stageTime } from "./model.js"
 const COLUMN_FILTERS = ["", "queued", "active", "waiting", "done"];
 /** How long after the last keystroke the draft is saved. */
 const DRAFT_DEBOUNCE_MS = 800;
+/** The same bound the plugin process applies to a sentence, so nothing is silently cut. */
+const MAX_QUICK = 2000;
+
+/** The list filters and the banner: what the page remembers while it is open. */
+const ui = { query: "", column: "", employeeId: "", onlyMine: false, banner: null };
 
 export function create(root) {
   const state = {
     snapshot: null,
     ctx: null,
     submitting: false,
+    drafting: false,
     draftTimer: null,
     knownIds: [],
     groups: [],
   };
-  /** What the user typed, so a re-render or a reopen does not lose it. */
-  const ui = { query: "", column: "", employeeId: "", onlyMine: false, banner: null };
 
   clear(root);
   const node = build();
@@ -42,6 +46,29 @@ export function create(root) {
       doneToday: statTile("doneToday"),
     };
     const banner = el("p", { class: "banner is-hidden", role: "alert" });
+
+    // ---- one sentence in, one task card out ----
+    //
+    // This sits above the form and writes into it: the model's answer is a
+    // draft, never a task. Whatever it says, the only way work starts is the
+    // form's own submit button, which is the same `super-agent.create` channel
+    // the hand-typed form has always used.
+    const quickText = el("textarea", {
+      class: "control control-area",
+      id: "field-quick",
+      rows: "2",
+      maxlength: String(MAX_QUICK),
+    });
+    const quickButton = el("button", { class: "btn btn-primary", type: "button" });
+    const quickHint = el("p", { class: "field-hint" });
+    const quickSuggest = el("p", { class: "quick-suggest is-hidden", role: "status" });
+    const quickBlock = el(
+      "div",
+      { class: "quick" },
+      el("div", { class: "field" }, el("label", { class: "field-label", for: "field-quick" }), quickText),
+      el("div", { class: "quick-foot" }, quickHint, quickButton),
+      quickSuggest,
+    );
 
     // ---- the dispatch form ----
     const employeeSelect = el("select", { class: "control", id: "field-employee" });
@@ -138,6 +165,7 @@ export function create(root) {
         "section",
         { class: "section" },
         el("h2", { class: "section-title" }),
+        quickBlock,
         form,
       ),
       el("section", { class: "section" }, el("h2", { class: "section-title" }), tools, groups, listEmpty),
@@ -157,6 +185,10 @@ export function create(root) {
       titles[0].textContent = t.form.heading;
       titles[1].textContent = t.list.heading;
       titles[2].textContent = t.roster.heading;
+      labelText(quickText, t.form.quick.label);
+      quickText.placeholder = t.form.quick.placeholder;
+      quickHint.textContent = t.form.quick.hint;
+      quickButton.textContent = state.drafting ? t.form.quick.generating : t.form.quick.generate;
       labelText(employeeSelect, t.form.employee);
       labelText(titleInput, t.form.title);
       labelText(promptInput, t.form.prompt);
@@ -206,6 +238,9 @@ export function create(root) {
       page,
       stats,
       banner,
+      quickText,
+      quickButton,
+      quickSuggest,
       employeeSelect,
       employeeHint,
       titleInput,
@@ -268,6 +303,16 @@ export function create(root) {
     void submitForm();
   });
 
+  // The one-sentence box. Enter drafts, Shift+Enter is a newline, because the
+  // sentence is prose and a person may want a second line of it.
+  node.quickButton.addEventListener("click", () => void draftCard());
+  node.quickText.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.shiftKey) return;
+    event.preventDefault();
+    void draftCard();
+  });
+  node.quickText.addEventListener("input", saveDraftSoon);
+
   function currentDraft() {
     return {
       employeeId: node.employeeSelect.value ?? "",
@@ -275,6 +320,9 @@ export function create(root) {
       prompt: node.promptInput.value,
       projectId: node.projectInput.value ? Number(node.projectInput.value) : null,
       maxPermission: node.permissionSelect.value || "accept-edits",
+      // The sentence is kept with the form it produced: reopening the page puts
+      // the person back where they were, including the words they started from.
+      quick: node.quickText.value,
     };
   }
 
@@ -299,6 +347,7 @@ export function create(root) {
 
   function fillForm(draft) {
     if (!draft) return;
+    node.quickText.value = draft.quick ?? "";
     node.titleInput.value = draft.title ?? "";
     node.promptInput.value = draft.prompt ?? "";
     node.projectInput.value = draft.projectId ? String(draft.projectId) : "";
@@ -309,6 +358,85 @@ export function create(root) {
       node.employeeSelect.value = draft.employeeId;
     }
     node.draftNote.classList.toggle("is-hidden", !(draft.title || draft.prompt));
+  }
+
+  /**
+   * Ask the plugin for a card, then put it in the form.
+   *
+   * Nothing here creates anything: the answer is written into the same fields a
+   * person would have typed into, the sentence that produced it is kept with the
+   * form's draft, and the only way forward is the form's own submit button. A
+   * card the model could not produce is reported with the code the plugin chose —
+   * `MODEL_UNAVAILABLE` points at the settings, `BUSY` says wait, `PERMISSION_DENIED`
+   * says the plugin was not granted the model.
+   */
+  async function draftCard() {
+    if (state.drafting) return;
+    const t = state.ctx.t;
+    const text = node.quickText.value.trim();
+    if (!text) {
+      showBanner(t.form.quick.placeholder, true);
+      node.quickText.focus();
+      return;
+    }
+    setDrafting(true);
+    try {
+      const answer = await state.ctx.call("super-agent.draft-from-text", { text });
+      applyDraft(answer?.draft ?? null);
+      showBanner(null);
+      saveDraftSoon();
+    } catch (error) {
+      showBanner(state.ctx.describe(error), true);
+      showSuggestion(null);
+    } finally {
+      setDrafting(false);
+    }
+  }
+
+  /**
+   * A card from the model, written into the form.
+   *
+   * The employee picker is only set when the roster still holds that id: a card
+   * naming somebody who has left leaves the picker on its placeholder and says so,
+   * rather than sending the work to whoever happens to be selected.
+   */
+  function applyDraft(draft) {
+    if (!draft) return;
+    const t = state.ctx.t;
+    node.titleInput.value = draft.title ?? "";
+    node.promptInput.value = draft.prompt ?? "";
+    node.projectInput.value = draft.projectId ? String(draft.projectId) : "";
+    node.permissionSelect.value = draft.maxPermission === "read-only" ? "read-only" : "accept-edits";
+    const known = (state.snapshot?.employees ?? []).some((item) => item.employeeId === draft.employeeId);
+    node.employeeSelect.value = known ? draft.employeeId : "";
+    drawEmployeeHint();
+    node.draftNote.classList.toggle("is-hidden", !(draft.title || draft.prompt));
+    if (!known) {
+      showSuggestion(t.form.quick.noEmployee, true);
+      node.employeeSelect.focus();
+      return;
+    }
+    // `low` means the model itself says it is guessing: the line is drawn in the
+    // warning colour and says so, because the person is the one who decides.
+    const low = draft.confidence !== "high";
+    showSuggestion(
+      low ? t.form.quick.suggestedLow(draft.reason || t.form.quick.noEmployee) : t.form.quick.suggested(draft.reason),
+      low,
+    );
+    node.titleInput.focus();
+  }
+
+  function showSuggestion(message, warn = false) {
+    node.quickSuggest.textContent = message ?? "";
+    node.quickSuggest.classList.toggle("is-hidden", !message);
+    node.quickSuggest.classList.toggle("is-warn", Boolean(message) && warn);
+  }
+
+  function setDrafting(drafting) {
+    state.drafting = drafting;
+    node.quickButton.disabled = drafting;
+    node.quickText.disabled = drafting;
+    node.quickButton.textContent = drafting ? state.ctx.t.form.quick.generating : state.ctx.t.form.quick.generate;
   }
 
   function setBusy(busy) {

@@ -458,6 +458,48 @@ ul {
   box-shadow: var(--shadow);
 }
 
+/**
+ * The one-sentence box above the form.
+ *
+ * It is its own card, directly above the dispatch form, because it writes into
+ * that form: it is not a second way to dispatch work, it is a faster way to fill
+ * the same fields.
+ */
+.quick {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.quick-foot {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* What the model suggested, under the sentence it read. */
+.quick-suggest {
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  background: var(--accent-soft);
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+
+/* A guess the model itself flagged: the person has to check it. */
+.quick-suggest.is-warn {
+  border-left-color: var(--warn);
+  background: var(--warn-soft);
+  color: var(--ink);
+}
+
 .form-foot {
   display: flex;
   align-items: center;

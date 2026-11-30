@@ -3,9 +3,37 @@
 A dispatch desk and a monitoring wall for the employees you hired, built only on
 the task API the app already publishes (`pi.tasks.*`, Desktop v1.13.0 or newer).
 
-The plugin runs no model, reads no conversation and copies no task row. The app's
-task ledger stays the only record of a task; this plugin reads a redacted
-projection of it and drives it through the same calls a person's own actions use.
+The plugin reads no conversation and copies no task row. The app's task ledger
+stays the only record of a task; this plugin reads a redacted projection of it and
+drives it through the same calls a person's own actions use. Since 0.3.0 it can
+also ask one model, once, to draft that form from a sentence — and that is the
+only thing the model is allowed to do.
+
+## One sentence instead of a form
+
+Above the form there is a box that says **Or describe it in one sentence**. Type
+what you want — *"Have Grace add the 0.9 changelog entry, read only, do not touch
+the code"* — and press **Draft the task card**. The plugin reads the employee
+roster, asks the model you picked in the settings for one answer, and fills the
+form: the employee, the title, the instructions, the project and the permission
+ceiling. A line above the form says why that employee, in the model's own words,
+and turns into a warning when the model itself says it is guessing.
+
+**The model never creates a task.** What it returns is a draft — data, not an
+instruction — and every field of it is checked against the roster before you see
+it: an employee or project id the app does not report becomes empty, a permission
+ceiling outside `read-only` and `accept-edits` becomes `accept-edits`, and an
+answer that is not a task card is reported as such instead of being guessed at.
+You change anything you like and press **Start the task**, which is the same
+`tasks.create` call the hand-typed form has always used. There is no second way to
+create a task.
+
+The sentence you typed is saved with the form's draft, so a reload does not lose
+it. Each draft costs tokens on your own provider account, one at a time; the raw
+answer is never stored and the sentence is never logged. Settings → Plugins →
+Super Agent holds the two choices this needs: which model drafts the card (empty
+means the app's default, and a model that is not ready is reported rather than
+silently replaced) and at what thinking level.
 
 ## What you get
 
@@ -80,7 +108,7 @@ One small JSON file in this plugin's data folder:
 
 | Key | What it is |
 | --- | --- |
-| `draft` | the dispatch form as you left it |
+| `draft` | the dispatch form as you left it, including the sentence you started from |
 | `tasks` | one highlight flag and one short note per task id |
 | `columns` | which board columns are collapsed |
 
@@ -112,6 +140,5 @@ Things this plugin still wants and the host does not publish yet:
   the host's own `pluginBridge.on` events are a fixed list, and none of them is "a
   task changed");
 - a project list to fill the picker from;
-- the view id a contributed view is showing, which would let one document serve
-  both pages;
-- a one-sentence dispatch from the conversation (the next slice).
+- a plugin → conversation channel, which would let a sentence be drafted from the
+  composer rather than from the sidebar page (0.3.0 drafts it from the page).

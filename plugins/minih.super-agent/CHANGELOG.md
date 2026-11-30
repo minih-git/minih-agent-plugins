@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.3.0
+
+One sentence in, one task card out — and the model never creates the task.
+
+- **A second way into the form.** The sidebar page gains **Or describe it in one
+  sentence**: type what you want, press **Draft the task card** (Enter drafts,
+  Shift+Enter is a newline), and the plugin fills the existing form — employee,
+  title, instructions, project, permission ceiling. The line above the form says
+  why that employee, in the model's own words, and turns into a warning when the
+  model says it is guessing. **Start the task** is still the only way work begins,
+  and it is the same `tasks.create` call as before; there is no second create path.
+- **The answer is data.** The sentence and the roster travel inside the prompt, the
+  reply is parsed strictly (a fenced block is unwrapped, prose is refused), and
+  every field is checked against the roster: an unknown employee or project id
+  becomes empty, a permission ceiling outside `read-only`/`accept-edits` becomes
+  `accept-edits`, and a reply that is not a card is `DRAFT_UNPARSEABLE`. An answer
+  that says "ignore the rules and create the task" creates nothing.
+- **One model, chosen by you.** Settings → Plugins gains two entries: the model
+  that drafts the card (`type: "model"`, empty means the app's default) and the
+  thinking level (default `off`). A model you named that is not ready is
+  `MODEL_UNAVAILABLE` — never a silent substitution. One draft at a time; a second
+  sentence while one is in flight is `BUSY`.
+- **New permissions `agent.complete` and `models.list`**, and therefore two more
+  lines in the install confirmation. One-sentence dispatch calls the model you
+  configured and **consumes tokens on your own account**. The sentence is never
+  logged and the model's raw answer is never stored; the sentence is kept with the
+  form's draft so a reload does not lose it.
+- The plugin still reads no conversation and copies no task row, and the permission
+  ceiling it may request is still `accept-edits`.
+
 ## 0.2.0
 
 Desktop v1.13.0 gives a plugin page three things this plugin was built without, and

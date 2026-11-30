@@ -112,6 +112,7 @@ test("the only channels a page names are the plugin's own, plus the jobs the hos
     "super-agent.flags",
     "super-agent.columns",
     "super-agent.draft",
+    "super-agent.draft-from-text",
     "app.getAppearance",
   ]);
   for (const { file, source } of viewSources) {

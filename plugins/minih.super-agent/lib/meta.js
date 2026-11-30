@@ -36,6 +36,9 @@ const LIMITS = {
   taskId: 256,
   taskEntries: 500,
   columns: 8,
+  // 0.3.0's one-sentence box: the sentence that produced the form is kept with
+  // it, at the same bound the plugin process accepts.
+  quick: 2000,
 };
 
 const MAX_PERMISSIONS = ["read-only", "accept-edits"];
@@ -77,12 +80,14 @@ function normalizeMeta(raw) {
       maxPermission: MAX_PERMISSIONS.includes(draft.maxPermission)
         ? draft.maxPermission
         : "accept-edits",
+      quick: text(draft.quick, LIMITS.quick),
       savedAt: Number.isFinite(draft.savedAt) ? draft.savedAt : 0,
     };
     // A draft with nothing typed into it is not a draft: it is the empty form.
     // Whitespace counts as nothing, because a field somebody tabbed through is
-    // not an instruction waiting to be sent.
-    if (candidate.title.trim() || candidate.prompt.trim()) meta.draft = candidate;
+    // not an instruction waiting to be sent. The one-sentence box counts as
+    // something typed, so a sentence whose card has not arrived yet survives.
+    if (candidate.title.trim() || candidate.prompt.trim() || candidate.quick.trim()) meta.draft = candidate;
   }
 
   if (raw.tasks && typeof raw.tasks === "object") {
@@ -129,10 +134,27 @@ function writeDraft(meta, draft, now = Date.now()) {
     prompt: text(draft.prompt, LIMITS.prompt),
     projectId: optionalProjectId(draft.projectId),
     maxPermission: MAX_PERMISSIONS.includes(draft.maxPermission) ? draft.maxPermission : "accept-edits",
+    quick: text(draft.quick, LIMITS.quick),
     savedAt: now,
   };
-  meta.draft = next.title.trim() || next.prompt.trim() ? next : null;
+  meta.draft =
+    next.title.trim() || next.prompt.trim() || next.quick.trim() ? next : null;
   return meta;
+}
+
+/**
+ * Whether a stored draft holds anything a person typed.
+ *
+ * The one-sentence box counts: a sentence whose card has not arrived yet is work
+ * in progress, and a reload should not eat it.
+ */
+function hasTypedDraft(draft) {
+  if (!draft || typeof draft !== "object") return false;
+  return Boolean(
+    String(draft.title ?? "").trim() ||
+      String(draft.prompt ?? "").trim() ||
+      String(draft.quick ?? "").trim(),
+  );
 }
 
 /**
@@ -145,7 +167,7 @@ function writeDraft(meta, draft, now = Date.now()) {
 function hasActiveDraft(meta, now = Date.now()) {
   const draft = meta?.draft;
   if (!draft) return false;
-  if (!String(draft.title ?? "").trim() && !String(draft.prompt ?? "").trim()) return false;
+  if (!hasTypedDraft(draft)) return false;
   return now - (draft.savedAt ?? 0) <= DRAFT_ACTIVE_MS;
 }
 

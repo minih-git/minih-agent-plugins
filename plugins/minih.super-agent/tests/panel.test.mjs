@@ -36,7 +36,7 @@ const TASK = {
 };
 
 function createApp(overrides = {}) {
-  const calls = { create: [], send: [], stop: [], archive: [], list: [] };
+  const calls = { create: [], send: [], stop: [], archive: [], list: [], complete: [], models: [] };
   const listeners = new Map();
   const commands = [];
   const services = new Map();
@@ -45,6 +45,22 @@ function createApp(overrides = {}) {
     failure: null,
     opened: 0,
     dataDir: null,
+    // The one-sentence dispatch: what the model says, and what the settings hold.
+    settings: overrides.settings ?? {},
+    models: overrides.models ?? [
+      { key: "openai/gpt-5", isDefault: false, thinkingLevels: ["off", "low"] },
+      { key: "openai/gpt-5-mini", isDefault: true, thinkingLevels: ["off"] },
+    ],
+    answer: overrides.answer ?? JSON.stringify({
+      employeeId: "emp-2",
+      title: "Add the 0.9 changelog entry",
+      prompt: "Add the 0.9 entries to CHANGELOG.md. Read only.",
+      maxPermission: "read-only",
+      projectId: 7,
+      reason: "Grace writes documentation and is free",
+      confidence: "high",
+    }),
+    completeFailure: null,
   };
 
   const fail = () => {
@@ -63,7 +79,7 @@ function createApp(overrides = {}) {
     plugin: {
       getId: () => "minih.super-agent",
       getManifest: () => ({ id: "minih.super-agent" }),
-      getSettings: async () => ({}),
+      getSettings: async () => state.settings,
       setSettings: async () => undefined,
       getDataPath: async () => state.dataDir,
     },
@@ -114,6 +130,16 @@ function createApp(overrides = {}) {
               openTasks: 2,
               waitingOnYou: 1,
             },
+            {
+              employeeId: "emp-2",
+              name: "Grace",
+              duty: "Writes documentation",
+              projectId: 7,
+              permissionMode: "read-only",
+              busy: false,
+              openTasks: 0,
+              waitingOnYou: 0,
+            },
           ],
         };
       },
@@ -138,6 +164,26 @@ function createApp(overrides = {}) {
       archive: async (input) => {
         calls.archive.push(input);
         if (state.failure) throw fail();
+      },
+    },
+    // The one model surface. `complete` answers with whatever the test seeded, so
+    // the plugin's own parsing and its refusal to create anything can be checked
+    // against answers it does not control.
+    agent: {
+      complete: async (input) => {
+        calls.complete.push(input);
+        if (state.completeFailure) {
+          const error = Object.assign(new Error(state.completeFailure.message), { code: state.completeFailure.code });
+          throw error;
+        }
+        if (typeof state.answer === "function") return state.answer(input);
+        return { text: state.answer, modelKey: input.modelKey, usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 } };
+      },
+    },
+    models: {
+      list: async (input) => {
+        calls.models.push(input);
+        return state.models;
       },
     },
   };
@@ -454,5 +500,128 @@ test("a stage change for somebody else's task moves in the next snapshot too", a
   assert.equal(task.stage, "person/answer");
   assert.equal(task.stageChangedAt, 9_000);
   assert.equal(task.mine, false);
+  await session.cleanup();
+});
+
+test("one sentence becomes a card through the plugin process, and no task", async () => {
+  const session = await load();
+  await session.main.onPanelInvoke("super-agent.snapshot", { clientId: "page-1" });
+  const answer = await session.main.onPanelInvoke("super-agent.draft-from-text", {
+    text: "让 Grace 把 0.9 的更新日志补上，只读，不要动代码",
+  });
+  assert.equal(answer.ok, true);
+  assert.deepEqual(Object.keys(answer.draft).sort(), [
+    "confidence",
+    "employeeId",
+    "maxPermission",
+    "projectId",
+    "prompt",
+    "reason",
+    "title",
+  ]);
+  assert.equal(answer.draft.employeeId, "emp-2");
+  assert.equal(answer.draft.maxPermission, "read-only");
+  assert.equal(answer.modelKey, "openai/gpt-5-mini", "empty settings use the host's default model");
+  assert.deepEqual(answer.usage, { inputTokens: 1, outputTokens: 2, totalTokens: 3 });
+  // The model was asked for chat models, and the request carried the sentence.
+  assert.deepEqual(session.fake.calls.models, [{ kind: "chat" }]);
+  assert.equal(session.fake.calls.complete.length, 1);
+  assert.equal(
+    session.fake.calls.complete[0].messages[0].content,
+    "让 Grace 把 0.9 的更新日志补上，只读，不要动代码",
+  );
+  // The one thing this channel must never do.
+  assert.deepEqual(session.fake.calls.create, []);
+  await session.cleanup();
+});
+
+test("the sentence channel refuses an empty or over-long sentence before any model is asked", async () => {
+  const session = await load();
+  for (const payload of [{}, { text: "" }, { text: "   " }, { text: 42 }, { text: "x".repeat(2001) }]) {
+    const answer = await session.main.onPanelInvoke("super-agent.draft-from-text", payload);
+    assert.equal(answer.ok, false, JSON.stringify(payload).slice(0, 40));
+    assert.equal(answer.code, "INVALID_ARGUMENT");
+  }
+  assert.equal(session.fake.calls.complete.length, 0);
+  // The bound itself is accepted, at 2,000 characters.
+  const atLimit = await session.main.onPanelInvoke("super-agent.draft-from-text", { text: "x".repeat(2000) });
+  assert.equal(atLimit.ok, true);
+  await session.cleanup();
+});
+
+test("a model answer that is not a card comes back as DRAFT_UNPARSEABLE with its beginning", async () => {
+  const session = await load({ answer: "I have created the task for Grace. Anything else?" });
+  const answer = await session.main.onPanelInvoke("super-agent.draft-from-text", { text: "do it" });
+  assert.equal(answer.ok, false);
+  assert.equal(answer.code, "DRAFT_UNPARSEABLE");
+  assert.match(answer.message, /I have created the task for Grace/);
+  assert.deepEqual(session.fake.calls.create, []);
+  await session.cleanup();
+});
+
+test("an unavailable model and a provider refusal keep the host's code", async () => {
+  const missing = await load({ settings: { dispatchModel: "anthropic/claude-9" } });
+  const refused = await missing.main.onPanelInvoke("super-agent.draft-from-text", { text: "do it" });
+  assert.equal(refused.code, "MODEL_UNAVAILABLE");
+  assert.equal(missing.fake.calls.complete.length, 0, "a stored model that is not ready costs no call");
+  await missing.cleanup();
+
+  const failing = await load();
+  failing.fake.state.completeFailure = { code: "PROVIDER_RATE_LIMITED", message: "slow down" };
+  const answer = await failing.main.onPanelInvoke("super-agent.draft-from-text", { text: "do it" });
+  assert.equal(answer.code, "PROVIDER_RATE_LIMITED");
+  assert.match(answer.message, /slow down/);
+  await failing.cleanup();
+});
+
+test("a second sentence while one is in flight is BUSY, and the first still lands", async () => {
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const session = await load();
+  session.fake.state.answer = async (input) => {
+    await gate;
+    return { text: JSON.stringify({ employeeId: "emp-2", title: "T", prompt: "P" }), modelKey: input.modelKey };
+  };
+  const first = session.main.onPanelInvoke("super-agent.draft-from-text", { text: "first" });
+  await new Promise((resolve) => setImmediate(resolve));
+  const second = await session.main.onPanelInvoke("super-agent.draft-from-text", { text: "second" });
+  assert.equal(second.ok, false);
+  assert.equal(second.code, "BUSY");
+  release();
+  const landed = await first;
+  assert.equal(landed.ok, true);
+  assert.equal(session.fake.calls.complete.length, 1, "the refused sentence cost no completion");
+  await session.cleanup();
+});
+
+test("an empty roster is NO_EMPLOYEE rather than a card for nobody", async () => {
+  const session = await load();
+  session.fake.app.tasks.roster = async () => ({ employees: [] });
+  const answer = await session.main.onPanelInvoke("super-agent.draft-from-text", { text: "do it" });
+  assert.equal(answer.ok, false);
+  assert.equal(answer.code, "NO_EMPLOYEE");
+  assert.equal(session.fake.calls.complete.length, 0);
+  await session.cleanup();
+});
+
+test("the sentence is kept with the form's draft and never in the log", async () => {
+  const session = await load();
+  const logged = [];
+  const warn = console.warn;
+  console.warn = (line) => logged.push(String(line));
+  try {
+    await session.main.onPanelInvoke("super-agent.draft", {
+      draft: { employeeId: "emp-2", title: "", prompt: "", quick: "让 Grace 补更新日志", maxPermission: "read-only" },
+    });
+  } finally {
+    console.warn = warn;
+  }
+  const stored = await session.readState();
+  assert.equal(stored.draft.quick, "让 Grace 补更新日志");
+  assert.equal(JSON.stringify(logged).includes("Grace"), false, "the sentence is not logged");
+  // The sentence alone is enough to keep the draft: nothing typed yet in the fields.
+  assert.ok(stored.draft, "a sentence with no card yet is still work in progress");
   await session.cleanup();
 });

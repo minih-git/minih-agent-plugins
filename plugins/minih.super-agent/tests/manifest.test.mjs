@@ -27,10 +27,10 @@ const localized = (value) =>
   Boolean(value && typeof value === "object" && value.en && value["zh-CN"]);
 const CONTRIB_ID = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
 
-test("the plugin is published as minih.super-agent 0.2.0, versioned with its package", () => {
+test("the plugin is published as minih.super-agent 0.3.0, versioned with its package", () => {
   assert.equal(manifest.schemaVersion, 1);
   assert.equal(manifest.id, "minih.super-agent");
-  assert.equal(manifest.version, "0.2.0");
+  assert.equal(manifest.version, "0.3.0");
   assert.equal(manifest.version, pkg.version);
   assert.equal(manifest.name, "Super Agent");
   assert.equal(manifest.author, "minih-git");
@@ -51,7 +51,9 @@ test("it declares the one host version whose task API it uses", () => {
 
 test("it asks for exactly the capabilities it uses", () => {
   assert.deepEqual([...manifest.permissions].sort(), [
+    "agent.complete",
     "background.service",
+    "models.list",
     "tasks.manage",
     "tasks.read",
     "ui.panel",
@@ -60,11 +62,31 @@ test("it asks for exactly the capabilities it uses", () => {
   // The resident store is what makes one read serve every page.
   assert.deepEqual(manifest.contributes.services.map((service) => service.id), ["task-store"]);
   assert.ok(CONTRIB_ID.test(manifest.contributes.services[0].id));
-  // E1 deliberately ships without these: no digest, no timer, no model, no
-  // notification of its own — the host already announces every plugin task.
-  for (const absent of ["notify", "scheduler", "agent.complete", "models.list", "fs.write", "net.domains"]) {
-    assert.equal(absent in manifest, false, `${absent} is not an E1 capability`);
-    assert.equal(manifest.permissions.includes(absent), false);
+  // 0.3.0 adds the one model surface it uses — a single completion, and the model
+  // list that completion has to be chosen from — and nothing else: no digest, no
+  // timer, no notification of its own, no filesystem write and no network.
+  for (const absent of ["notify", "scheduler", "fs.write", "net.domains", "embeddings.run", "clipboard.write"]) {
+    assert.equal(manifest.permissions.includes(absent), false, `${absent} is not a capability this plugin uses`);
+  }
+});
+
+test("the two settings are the model a sentence is drafted with", () => {
+  const settings = manifest.contributes.settings;
+  assert.deepEqual(settings.map((entry) => entry.key), ["dispatchModel", "dispatchThinkingLevel"]);
+  const model = settings[0];
+  // A `model` setting carries no enum: the installed-plugin sheet fills its options
+  // from the live ready-model list, and empty means the app's default model.
+  assert.equal(model.type, "model");
+  assert.equal("enum" in model, false);
+  assert.equal(model.default, "");
+  const thinking = settings[1];
+  assert.equal(thinking.type, "select");
+  assert.equal(thinking.default, "off");
+  assert.ok(thinking.enum.some((option) => option.value === "off"));
+  // Both titles and descriptions are readable in both languages.
+  for (const entry of settings) {
+    assert.match(entry.title, /[\u4e00-\u9fff]/u, `${entry.key} title is bilingual`);
+    assert.match(entry.description, /[\u4e00-\u9fff]/u, `${entry.key} description is bilingual`);
   }
 });
 
@@ -152,6 +174,7 @@ test("the entry point exports the hooks the host calls", () => {
     "super-agent.columns",
     "super-agent.create",
     "super-agent.draft",
+    "super-agent.draft-from-text",
     "super-agent.flags",
     "super-agent.send",
     "super-agent.snapshot",
