@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 1,
+  "id": "minih.super-agent",
+  "name": "Super Agent",
+  "version": "0.1.0",
+  "description": "A dispatch desk and a monitoring wall for the employees you hired, built on the task API the app already publishes. The sidebar page counts what is running, waiting on you, queued and finished, starts a task for one employee from a form, and lists every task grouped by employee with filters and search. The work-panel board shows the same tasks as four columns — queued, in progress, waiting on you, finished — so you can watch work move while you talk. A floating orb keeps two numbers on screen: running and waiting on you. The plugin itself runs no model, reads no conversation and copies no task row: the app's task ledger is the only truth, this plugin reads redacted summaries from it every 15 seconds (60 when nothing is open), takes stage changes for the tasks it created immediately, and sends work through the app's task API. Only the tasks this plugin created can be given another instruction or stopped; everything else is read-only.",
+  "author": "minih-git",
+  "categories": [
+    "productivity"
+  ],
+  "license": "MIT",
+  "repository": "https://github.com/minih-git/minih-agent-plugins",
+  "i18n": {
+    "en": {
+      "name": "Super Agent",
+      "description": "A dispatch desk and a monitoring wall for the employees you hired, built on the task API the app already publishes. The sidebar page counts what is running, waiting on you, queued and finished, starts a task for one employee from a form, and lists every task grouped by employee with filters and search. The work-panel board shows the same tasks as four columns — queued, in progress, waiting on you, finished — so you can watch work move while you talk. A floating orb keeps two numbers on screen: running and waiting on you. The plugin itself runs no model, reads no conversation and copies no task row: the app's task ledger is the only truth, this plugin reads redacted summaries from it every 15 seconds (60 when nothing is open), takes stage changes for the tasks it created immediately, and sends work through the app's task API. Only the tasks this plugin created can be given another instruction or stopped; everything else is read-only.",
+      "safetyNotes": "Reads the app's task list and employee roster through `pi.tasks.roster` and `pi.tasks.list`, which are redacted projections: a task row carries its title, stage, ids and timestamps, never its prompt, conversation, question or report. Nothing the plugin reads is written anywhere but its own data folder. That folder holds one small JSON file — the half-written dispatch form, a highlight flag and a note per task, which board columns are collapsed, and the time this plugin first saw each task end — and never a copy of a task row: the app's task ledger stays the only truth. It talks to the app on two fixed panel channels (a snapshot and the explicit actions) and to nothing else; no network access, no credential, no model call. The snapshot the pages render is read every 15 seconds while a page or the orb is open and every 60 seconds when nothing is, so a page never polls the app on its own. Work is only ever created, continued or stopped by a click: `tasks.create` for the form's own submit button, `tasks.send` and `tasks.stop` on a card of a task this plugin created (stop asks first), and neither is reachable on any other task — the app answers `NOT_FOUND` for those, which is the second lock behind the disabled button. The permission ceiling it may request is `read-only` or `accept-edits`; the manifest declares `accept-edits` and `auto` is never requested, so every plugin-created task still asks the person before acting. The orb shows two numbers and opens nothing: a widget has no way to bring a view forward, so hovering it says where the page is and the click does nothing rather than pretending."
+    },
+    "zh-CN": {
+      "name": "Super Agent",
+      "description": "给你请来的员工用的调度台和监控墙，只用应用已经发布的员工/任务 API。左侧栏页面统计在跑、等你、排队、今日完成，用一个表单把任务派给某位员工，并把全部任务按员工分组列出、可筛选可搜索。右侧工作面板的看板把同一批任务排成四列——排队、进行中、等你、已结束——边聊边看任务流动。桌面悬浮小球常驻两个数字：在跑、等你。插件自己不跑模型、不读会话、不复制任务行：应用的员工/任务台账是唯一真相，它每 15 秒（没有页面打开时 60 秒）读一次脱敏摘要，自己创建的任务改阶段时立即合并，派活一律走应用的任务 API。只有本插件创建的任务才能追加指令或停止，其余只读。",
+      "safetyNotes": "只通过 `pi.tasks.roster` 与 `pi.tasks.list` 读应用的员工名册与任务列表，两者都是脱敏投影：任务行只有标题、阶段、几个 id 与时间，永远没有 prompt、会话、问题或报告。读到的东西只写进本插件自己的数据目录：一个小 JSON 文件，装着没写完的派活表单、每个任务的重点标记与备注、看板列的折叠状态，以及本插件第一次看到某个任务结束的时间；绝不复制任务行，应用的台账仍是唯一真相。它与应用之间只有两条固定的面板通道（取快照、明确的动作），别的什么都不碰：不联网、不碰凭据、不调模型。页面渲染的快照在有页面或小球打开时每 15 秒读一次、全关时每 60 秒读一次，页面自己绝不直接轮询应用。只有点击才会派活、追加或停止：表单提交走 `tasks.create`，卡片上的 `tasks.send` 与 `tasks.stop` 只对本插件创建的任务可用（停止会先问一次），对任何别的任务应用都会答 `NOT_FOUND`，这是禁用按钮背后的第二道锁。能申请的权限上限只有 `read-only` 与 `accept-edits`；manifest 声明 `accept-edits`，从不申请 `auto`，所以插件创建的任务在动手前依旧逐次问你。小球只显示两个数字、不打开任何东西：widget 没有把视图调到前面的能力，所以悬停只告诉你在左侧栏哪里，点击什么也不做，而不是假装能跳转。"
+    }
+  },
+  "safetyNotes": "Reads the app's task list and employee roster through `pi.tasks.roster` and `pi.tasks.list`, which are redacted projections: a task row carries its title, stage, ids and timestamps, never its prompt, conversation, question or report. Nothing the plugin reads is written anywhere but its own data folder. That folder holds one small JSON file — the half-written dispatch form, a highlight flag and a note per task, which board columns are collapsed, and the time this plugin first saw each task end — and never a copy of a task row: the app's task ledger stays the only truth. It talks to the app on two fixed panel channels (a snapshot and the explicit actions) and to nothing else; no network access, no credential, no model call. The snapshot the pages render is read every 15 seconds while a page or the orb is open and every 60 seconds when nothing is, so a page never polls the app on its own. Work is only ever created, continued or stopped by a click: `tasks.create` for the form's own submit button, `tasks.send` and `tasks.stop` on a card of a task this plugin created (stop asks first), and neither is reachable on any other task — the app answers `NOT_FOUND` for those, which is the second lock behind the disabled button. The permission ceiling it may request is `read-only` or `accept-edits`; the manifest declares `accept-edits` and `auto` is never requested, so every plugin-created task still asks the person before acting. The orb shows two numbers and opens nothing: a widget has no way to bring a view forward, so hovering it says where the page is and the click does nothing rather than pretending.",
+  "main": "main.js",
+  "activationEvents": [
+    "onStartup"
+  ],
+  "engines": {
+    "minihAgent": ">=1.12.1"
+  },
+  "permissions": [
+    "tasks.read",
+    "tasks.manage",
+    "ui.view",
+    "ui.panel",
+    "background.service"
+  ],
+  "tasks": {
+    "manage": {
+      "maxPermission": "accept-edits"
+    }
+  },
+  "ui": {
+    "panel": "view/orb.html",
+    "shape": "widget",
+    "width": 132,
+    "height": 132,
+    "resizable": false,
+    "title": {
+      "en": "Super Agent orb",
+      "zh-CN": "Super Agent 小球"
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "id": "super-agent.orb",
+        "title": "Super Agent: Show the orb",
+        "keywords": [
+          "super agent",
+          "orb",
+          "tasks",
+          "员工",
+          "任务",
+          "小球"
+        ],
+        "category": "Super Agent"
+      }
+    ],
+    "views": [
+      {
+        "id": "home",
+        "title": {
+          "en": "Super Agent",
+          "zh-CN": "Super Agent"
+        },
+        "icon": "workflow",
+        "entry": "view/home.html",
+        "order": 10,
+        "placement": "sidebar"
+      },
+      {
+        "id": "board",
+        "title": {
+          "en": "Task Board",
+          "zh-CN": "任务看板"
+        },
+        "icon": "list-checks",
+        "entry": "view/board.html",
+        "order": 20,
+        "placement": "panel"
+      }
+    ],
+    "services": [
+      {
+        "id": "task-store",
+        "label": "Task store"
+      }
+    ]
+  }
+}
