@@ -36,7 +36,8 @@ https://gitea.hungraim.com/minih/minih-agent-plugins/raw/branch/main/catalog.jso
 One of them was built by someone else and is redistributed here unmodified,
 keeping its own `LICENSE` and notice files inside its directory.
 `minih.personal-knowledge`, `minih.selection-translate`,
-`minih.cache-keepwarm` and `minih.inbox-mail` are authored in this repository.
+`minih.cache-keepwarm`, `minih.inbox-mail` and `minih.super-agent` are authored
+in this repository.
 
 | Plugin | Version | Author | License | Upstream |
 | --- | --- | --- | --- | --- |
@@ -45,6 +46,7 @@ keeping its own `LICENSE` and notice files inside its directory.
 | `minih.cache-keepwarm` (`Cache keep-warm`) | 0.1.0 | minih-git | MIT | this repository |
 | `minih.inbox-mail` (`Mail Assistant`) | 0.8.0 | minih-git | MIT | this repository |
 | `minih.session-titles` (`Session Titles`) | 0.1.0 | minih-git | MIT | this repository |
+| `minih.super-agent` (`Super Agent`) | 0.1.0 | minih-git | MIT | this repository |
 | `pi.file-manager` (`File Manager`) | 0.9.0 | Tioit-Wang | not declared by the author | not published by the author |
 
 `minih.personal-knowledge` 0.5.0 adds the conversation archive (ADR 0002 in
