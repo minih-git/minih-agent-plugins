@@ -18,9 +18,6 @@
   slow line finishes instead of failing at the old deadline.
 - The agent's `mail_read_message` reads the same whole body (its answer is still cut
   to 20,000 characters), and `bodyLimit` in its answer is 0, meaning "no cap".
-
-## 0.9.1
-
 - **A picture the mail carries is shown where the mail put it.** A message that
   points at its own image with `<img src="cid:…">` — a logo in a signature, a
   screenshot pasted into the body — used to arrive as a broken image in the body
@@ -31,16 +28,16 @@
   `img-src data:` policy already allowed exactly that.
 - **What stays a download.** Only PNG, JPEG, GIF and WebP are baked in — an SVG or an
   unknown type is still a card under the body, because the frame has no business
-  rendering it inline. A picture the body was cut short of is not baked in either
-  (the download is capped at 1 MiB, and half an image is a broken image), and an
-  inline image the HTML never references is still a file the sender sent. A `cid:`
-  the plugin could not resolve is dropped instead of drawn as a broken image.
+  rendering it inline. A picture that arrived incomplete is not baked in either (half
+  an image is a broken image), and an inline image the HTML never references is still
+  a file the sender sent. A `cid:` the plugin could not resolve is dropped instead of
+  drawn as a broken image.
 - **Two versions of the body, and only one of them inlines.** The reading pane gets
   the baked-in document; a reply or a forward parses the same bytes without it, so a
   quoted original never carries megabytes of base64 its reader already has. The
   agent's `mail_read_message` is unchanged: it returns text and the attachment list,
   which no longer contains an inline image the panel now shows.
-- A message that arrives truncated still shows the inline images that arrived whole;
+- A message the server cuts short still shows the inline images that arrived whole;
   the `Content-ID` match ignores angle brackets, case and percent-encoding, because
   senders disagree about all three.
 
