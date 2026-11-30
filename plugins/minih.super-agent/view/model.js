@@ -8,7 +8,9 @@
  * employee, a filter that hides a row nobody meant to hide, a stage with no name.
  */
 
-/** How many milliseconds each relative unit covers. */
+/**
+ * How many milliseconds each relative unit covers.
+ */
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
@@ -25,6 +27,21 @@ export function relativeTime(ms, now, t) {
   if (delta < HOUR) return t.time.minutes(Math.floor(delta / MINUTE));
   if (delta < DAY) return t.time.hours(Math.floor(delta / HOUR));
   return t.time.days(Math.floor(delta / DAY));
+}
+
+/**
+ * How long the current stage has lasted, in the same units as `relativeTime`.
+ *
+ * The app's clock, not this plugin's: `stageChangedAt` is when the stage last
+ * moved, so the sentence a card prints is a fact about the task rather than about
+ * when somebody happened to open the board.
+ */
+export function stageTime(ms, now, t) {
+  const delta = Number(now) - Number(ms);
+  if (!Number.isFinite(delta) || delta < MINUTE) return t.time.stage.justNow;
+  if (delta < HOUR) return t.time.stage.minutes(Math.floor(delta / MINUTE));
+  if (delta < DAY) return t.time.stage.hours(Math.floor(delta / HOUR));
+  return t.time.stage.days(Math.floor(delta / DAY));
 }
 
 /**
@@ -130,4 +147,67 @@ export function orbNumber(value) {
   const count = Number(value ?? 0);
   if (!Number.isFinite(count) || count < 0) return "0";
   return count > 99 ? "99+" : String(count);
+}
+
+/**
+ * Why a blocked task is blocked, in one sentence.
+ *
+ * The app sends a code, never the employee's prose, so the sentence is this
+ * plugin's and a code it has no sentence for is printed as a generic one that
+ * still names the code rather than pretending to know.
+ */
+export function blockerText(task, t) {
+  const reason = task?.blocker?.reason;
+  if (!reason) return t.card.blockedUnknown;
+  return t.card.blocked[reason] ?? `${t.card.blockedUnknown} (${reason})`;
+}
+
+/** The question a task is waiting on right now, or `null`. */
+export function question(task) {
+  const entries = Array.isArray(task?.waiting) ? task.waiting : [];
+  const found = entries.find((entry) => entry && typeof entry.question === "string" && entry.question);
+  return found
+    ? { question: found.question, options: Array.isArray(found.options) ? found.options : [] }
+    : null;
+}
+
+/**
+ * Whether the board offers "file this away" on this task.
+ *
+ * The app files away a failed task, one waiting for review (accepting it on the
+ * way out) and one the person stopped. The store answers the same rule on the
+ * other side of the bridge, and the host answers it a third time — the button is
+ * a hint, the other two are the locks. An archived row is already filed.
+ */
+export function canArchive(task) {
+  if (!task || task.mine !== true) return false;
+  if (task.archivedAt !== null && task.archivedAt !== undefined) return false;
+  if (task.column === "done") return true;
+  if (task.stage === "person/accept") return true;
+  return task.stage === "blocked" && task.blocker?.reason === "stopped";
+}
+
+/**
+ * Everything a card says beyond its title and stage.
+ *
+ * One pure answer for all three shapes the app can report, so the rendering code
+ * only lays it out and the tests can hold the decisions without a document: a
+ * question with its options, a reason it is stuck, or a summary to review.
+ */
+export function cardFacts(task, t) {
+  const asked = task?.stage === "person/answer" ? question(task) : null;
+  return {
+    asking: asked,
+    blocked: task?.stage === "blocked" && !task?.archivedAt ? blockerText(task, t) : "",
+    reviewing:
+      task?.stage === "person/accept" && !task?.archivedAt
+        ? String(task?.result?.summary ?? "")
+        : "",
+    archivable: canArchive(task),
+    /**
+     * Answering a question is a `tasks.send`, which only this plugin's own tasks
+     * accept, so the options are offered only where the answer can actually go.
+     */
+    answerable: asked !== null && task?.mine === true,
+  };
 }

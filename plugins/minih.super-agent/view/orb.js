@@ -1,12 +1,12 @@
 /**
- * The floating orb: two numbers, always on screen.
+ * The floating orb: two numbers, always on screen, and one click.
  *
- * It shows running and waiting-on-you, and nothing else. It deliberately does not
- * open anything: the plugin surface has no call that brings a contributed view to
- * the front (`pi.ui.openPanel` opens the plugin's own panel window, and this
- * plugin's panel *is* the orb), so a click would be a control that does nothing.
- * The tooltip says where the page is instead, and the host owns the right-click
- * menu — close, minimize, always on top — so this page draws no menu of its own.
+ * It shows running and waiting-on-you, and clicking it brings this plugin's
+ * sidebar page forward (`ui.openView` on the page bridge — the jump a person's
+ * own click stands for, which the plugin's background process cannot make). That
+ * is the whole of its behaviour: the tooltip says "open Super Agent", because
+ * that is what happens. The host owns the right-click menu — close, minimize,
+ * always on top — so this page draws no menu of its own.
  *
  * The silhouette is a circle smaller than the window, which is what a widget is
  * for: the host paints no frame, so the transparent margin around it is the frame.
@@ -14,6 +14,9 @@
 
 import { clear, el } from "./dom.js";
 import { orbNumber, orbState } from "./model.js";
+
+/** The view id this plugin declares in its manifest, and the one `openView` takes. */
+export const HOME_VIEW_ID = "home";
 
 export function create(root) {
   const state = { snapshot: null, ctx: null };
@@ -23,9 +26,11 @@ export function create(root) {
   const waiting = el("span", { class: "orb-num", dataset: { tone: "wait" } });
   const runningCap = el("span", { class: "orb-cap" });
   const waitingCap = el("span", { class: "orb-cap" });
+  // A widget's own page is the whole window, so the button has to be the orb: the
+  // host's drag map already punches a hole for anything that is a button.
   const orb = el(
     "div",
-    { class: "orb", role: "status", "aria-live": "polite" },
+    { class: "orb", role: "button", tabindex: "0", "aria-live": "polite" },
     el(
       "div",
       { class: "orb-ring" },
@@ -35,6 +40,31 @@ export function create(root) {
     ),
   );
   root.append(orb);
+
+  /**
+   * Bring the sidebar page forward.
+   *
+   * A widget has no second control and no room for a banner, so a refusal is
+   * silent here: the orb keeps showing the numbers instead of growing an error
+   * the person cannot act on. The one case worth naming in the log is that the
+   * host said no at all, which is a version problem rather than a task problem.
+   */
+  async function openHome() {
+    try {
+      await state.ctx?.openView?.(HOME_VIEW_ID);
+    } catch (error) {
+      if (globalThis.console?.warn) {
+        globalThis.console.warn(`[super-agent] could not open the page: ${error?.code ?? error?.message ?? error}`);
+      }
+    }
+  }
+
+  orb.addEventListener("click", () => void openHome());
+  orb.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    void openHome();
+  });
 
   function render(snapshot, ctx) {
     if (ctx) state.ctx = ctx;

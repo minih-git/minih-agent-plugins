@@ -148,6 +148,7 @@ test("the entry point exports the hooks the host calls", () => {
   assert.equal(typeof main.onActiveWork, "function");
   // Every channel the pages use is one the plugin answers.
   assert.deepEqual(Object.values(main.CHANNEL).sort(), [
+    "super-agent.archive",
     "super-agent.columns",
     "super-agent.create",
     "super-agent.draft",
@@ -156,4 +157,7 @@ test("the entry point exports the hooks the host calls", () => {
     "super-agent.snapshot",
     "super-agent.stop",
   ]);
+  // The two page-only jumps are not channels: the host refuses them here, so this
+  // process has nothing to answer with.
+  assert.equal(Object.values(main.CHANNEL).some((channel) => channel.startsWith("ui.")), false);
 });

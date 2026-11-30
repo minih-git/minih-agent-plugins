@@ -11,7 +11,7 @@
  */
 
 import { clear, el } from "./dom.js";
-import { filterTasks, groupByEmployee, relativeTime, stageLabel } from "./model.js";
+import { filterTasks, groupByEmployee, stageLabel, stageTime } from "./model.js";
 
 /** Column filter values, in the order the board reads them. `""` means all. */
 const COLUMN_FILTERS = ["", "queued", "active", "waiting", "done"];
@@ -149,7 +149,7 @@ export function create(root) {
       const t = state.ctx?.t;
       if (!t) return;
       page.querySelector(".head-title").textContent = t.homeTitle;
-      page.querySelector(".head-sub").textContent = t.counts.sinceInstall;
+      page.querySelector(".head-sub").textContent = t.counts.doneTodayNote;
       for (const key of Object.keys(stats)) {
         stats[key].label.textContent = t.counts[key];
       }
@@ -366,9 +366,9 @@ export function create(root) {
       tile.value.textContent = String(value);
       tile.root.dataset.active = value > 0 ? "true" : "false";
     }
-    // "Today" is counted from the moment this plugin first saw each task end, and
-    // that is a fact about this plugin, not about the app: the tooltip says so.
-    node.stats.doneToday.root.title = state.ctx.t.counts.sinceInstall;
+    // "Today" is the app's own stage clock now, so the tooltip says where the
+    // number comes from instead of warning about the plugin's own history.
+    node.stats.doneToday.root.title = state.ctx.t.counts.doneTodayNote;
   }
 
   function drawEmployees() {
@@ -486,12 +486,26 @@ export function create(root) {
     node.listEmpty.toggleAttribute("hidden", !message);
   }
 
+  /** Open one task's conversation: the page asks the app itself for the jump. */
+  async function openSession(task) {
+    try {
+      await state.ctx.openSession(task);
+    } catch (error) {
+      // A conversation the ledger no longer owns reads as gone, not as a failure.
+      showBanner(
+        error?.code === "NOT_FOUND" ? state.ctx.t.card.openSessionMissing : state.ctx.describe(error),
+        true,
+      );
+    }
+  }
+
   function taskRow(task, t) {
     const meta = el(
       "p",
       { class: "task-meta" },
       el("span", { class: "badge", dataset: { stage: task.stage }, text: stageLabel(task, t) }),
-      el("span", { class: "task-time", text: relativeTime(task.createdAt, Date.now(), t) }),
+      // The app's own clock: how long this task has been in the stage it is in.
+      el("span", { class: "task-time", text: stageTime(task.stageChangedAt ?? task.createdAt, Date.now(), t) }),
       task.mine ? el("span", { class: "task-mine", text: t.list.mine }) : null,
     );
     return el(
@@ -503,6 +517,13 @@ export function create(root) {
         el("p", { class: "task-title", text: task.title }),
         meta,
       ),
+      el("button", {
+        class: "btn btn-small task-open",
+        type: "button",
+        title: t.card.openSession,
+        text: t.card.openSession,
+        on: { click: () => void openSession(task) },
+      }),
     );
   }
 

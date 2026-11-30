@@ -2,21 +2,28 @@
  * The work-panel board: the same tasks as four columns, meant to be watched while
  * a conversation runs.
  *
- * A card can be driven — another instruction, a stop — only when this plugin
- * created that task. The button is disabled otherwise and says why, and the store
- * refuses the call as well: a disabled button is a hint, not a lock.
+ * A card says what the task is actually asking for: the question it waits on and
+ * its own option buttons, the reason it is stuck, or the summary the employee
+ * delivered at the review stage. Every card can open the task's own conversation,
+ * because a page may ask the app for that jump itself; a card can be driven —
+ * another instruction, a stop, an archive — only when this plugin created that
+ * task. The button is disabled otherwise and says why, and the store refuses the
+ * call as well: a disabled button is a hint, not a lock.
  *
- * One thing is deliberately missing. A card cannot open the task's own
- * conversation, because the plugin surface has no call that reaches a session;
- * the card offers "copy the title" instead of a button that looks like it goes
- * somewhere and does not.
+ * The panel's default width shows two of the four columns, so the columns scroll
+ * sideways and the count tabs above them bring one into view. That keeps every
+ * card readable at any panel size, which a two-by-two grid would not: a column has
+ * to stay a column, because the whole point of the board is watching work move
+ * between them.
  */
 
 import { clear, el, rememberFocus, restoreFocus } from "./dom.js";
-import { COLUMN_ORDER, columnsOf, employeeName, relativeTime, stageLabel } from "./model.js";
+import { COLUMN_ORDER, cardFacts, columnsOf, employeeName, stageLabel, stageTime } from "./model.js";
 
-/** How long "title copied" stays on screen. */
+/** How long "title copied", "archived" and the like stay on screen. */
 const NOTICE_MS = 2_500;
+/** A summary longer than this is offered folded; shorter ones fit three lines. */
+const SUMMARY_FOLD_CHARS = 180;
 
 export function create(root) {
   const state = {
@@ -26,7 +33,12 @@ export function create(root) {
     editor: null,
     /** The task whose stop is being confirmed, or null. */
     confirmStop: null,
+    /** Task ids whose review summary is expanded. */
+    expanded: new Set(),
+    /** The last line shown: a notice, an error, or nothing. */
     notice: null,
+    /** True while a bulk archive is running, so the button cannot double-fire. */
+    archiving: false,
   };
   let noticeTimer = null;
 
@@ -34,6 +46,7 @@ export function create(root) {
   const banner = el("p", { class: "banner is-hidden", role: "alert" });
   const stale = el("p", { class: "board-stale is-hidden" });
   const retry = el("button", { class: "btn btn-quiet board-retry is-hidden", type: "button" });
+  const tabs = el("div", { class: "board-tabs", role: "tablist" });
   const columns = el("div", { class: "columns" });
   const title = el("h1", { class: "head-title" });
   const hint = el("p", { class: "head-sub" });
@@ -47,6 +60,7 @@ export function create(root) {
       el("div", { class: "board-tools" }, stale, retry),
     ),
     banner,
+    tabs,
     columns,
   );
   root.append(page);
@@ -56,7 +70,7 @@ export function create(root) {
   function staticText() {
     const t = state.ctx.t;
     title.textContent = t.boardTitle;
-    hint.textContent = t.counts.sinceInstall;
+    hint.textContent = t.counts.doneTodayNote;
     retry.textContent = t.connection.retry;
   }
 
@@ -67,7 +81,7 @@ export function create(root) {
     banner.classList.toggle("is-error", Boolean(message) && isError);
   }
 
-  /** A short-lived line: "title copied", "instruction sent". */
+  /** A short-lived line: "title copied", "instruction sent", "nothing to archive". */
   function notify(message, isError = false) {
     setBanner(message, isError);
     if (noticeTimer) clearTimeout(noticeTimer);
@@ -79,8 +93,7 @@ export function create(root) {
   }
 
   function drawFreshness() {
-    const snapshot = state.snapshot;
-    const failure = snapshot?.error;
+    const failure = state.snapshot?.error;
     if (failure) {
       stale.textContent = state.ctx.t.connection.failed(failure.code);
       stale.classList.remove("is-hidden");
@@ -89,6 +102,32 @@ export function create(root) {
     }
     stale.classList.add("is-hidden");
     retry.classList.add("is-hidden");
+  }
+
+  /** The four counts above the columns: one click brings that column into view. */
+  function tabNode(id, count) {
+    const t = state.ctx.t;
+    const tab = el("button", {
+      class: "board-tab",
+      type: "button",
+      role: "tab",
+      dataset: { column: id },
+      "aria-selected": "false",
+      title: t.columns[id],
+      text: `${t.columns[id]} ${count}`,
+      on: {
+        click: () => {
+          const target = columns.querySelector(`[data-column="${id}"]`);
+          if (typeof target?.scrollIntoView === "function") {
+            target.scrollIntoView({ block: "nearest", inline: "start", behavior: "smooth" });
+          }
+          for (const other of tabs.querySelectorAll(".board-tab")) {
+            other.setAttribute("aria-selected", other === tab ? "true" : "false");
+          }
+        },
+      },
+    });
+    return tab;
   }
 
   function columnNode(id, tasks) {
@@ -106,6 +145,22 @@ export function create(root) {
       el("span", { class: "column-title", text: t.columns[id] }),
       el("span", { class: "column-count", text: String(tasks.length) }),
     );
+    const head = el("header", { class: "column-head" }, toggle);
+    // The finished column is where filing work away belongs: one button files every
+    // card that allows it, and the cards that do not stay where they are.
+    if (id === "done") {
+      const archivable = tasks.filter((task) => cardFacts(task, t).archivable);
+      head.append(
+        el("button", {
+          class: "btn btn-small btn-quiet column-archive",
+          type: "button",
+          disabled: archivable.length && !state.archiving ? undefined : "disabled",
+          title: archivable.length ? t.card.archiveAll : t.card.archiveNothing,
+          text: t.card.archiveAll,
+          on: { click: () => void archiveAll(archivable) },
+        }),
+      );
+    }
     const body = el("div", { class: "column-body" });
     body.classList.toggle("is-hidden", collapsed);
     if (!collapsed) {
@@ -115,7 +170,7 @@ export function create(root) {
     return el(
       "section",
       { class: "column", dataset: { column: id, collapsed: collapsed ? "true" : "false" } },
-      el("header", { class: "column-head" }, toggle),
+      head,
       body,
     );
   }
@@ -130,8 +185,130 @@ export function create(root) {
     await state.ctx.refresh({ quiet: true });
   }
 
+  /** One answer to a question the task is waiting on: a `tasks.send` of that text. */
+  async function sendAnswer(taskId, text) {
+    const answer = String(text ?? "").trim();
+    if (!answer) return;
+    try {
+      await state.ctx.call("super-agent.send", { taskId, prompt: answer });
+      notify(state.ctx.t.card.answerSend);
+      await state.ctx.refresh({ quiet: true });
+    } catch (error) {
+      notify(state.ctx.describe(error), true);
+    }
+  }
+
+  async function openSession(task) {
+    try {
+      await state.ctx.openSession(task);
+    } catch (error) {
+      // `NOT_FOUND` is the app saying the conversation a task owned is gone; every
+      // other code keeps the shared sentence for its code.
+      const code = error?.code === "NOT_FOUND" ? "openSessionMissing" : "openSessionFailed";
+      notify(code === "openSessionMissing" ? state.ctx.t.card[code] : state.ctx.describe(error), true);
+    }
+  }
+
+  async function archive(taskId) {
+    try {
+      await state.ctx.call("super-agent.archive", { taskId });
+      notify(state.ctx.t.card.archived);
+      await state.ctx.refresh({ quiet: true });
+    } catch (error) {
+      notify(state.ctx.describe(error), true);
+    }
+  }
+
+  /** File away every card that allows it; the ones that fail stay and are counted. */
+  async function archiveAll(tasks) {
+    const t = state.ctx.t;
+    if (!tasks.length || state.archiving) {
+      notify(t.card.archiveNothing);
+      return;
+    }
+    state.archiving = true;
+    draw();
+    let failed = 0;
+    for (const task of tasks) {
+      try {
+        await state.ctx.call("super-agent.archive", { taskId: task.taskId });
+      } catch {
+        // One refusal must not stop the others: the app knows something about that
+        // task this page does not, and the card stays with the reason on a retry.
+        failed += 1;
+      }
+    }
+    state.archiving = false;
+    notify(failed ? t.card.archiveFailed(failed) : t.card.archived, failed > 0);
+    await state.ctx.refresh({ quiet: true });
+  }
+
+  function questionBlock(task, facts, t) {
+    const nodes = [
+      el("p", { class: "card-question", title: facts.asking.question, text: facts.asking.question }),
+    ];
+    if (facts.answerable && facts.asking.options.length) {
+      const options = el("div", { class: "card-options" });
+      for (const option of facts.asking.options) {
+        options.append(
+          el("button", {
+            class: "btn btn-small card-option",
+            type: "button",
+            title: t.card.answerHint,
+            text: option,
+            on: { click: () => void sendAnswer(task.taskId, option) },
+          }),
+        );
+      }
+      nodes.push(options);
+    }
+    if (facts.answerable) {
+      nodes.push(
+        el("button", {
+          class: "btn btn-small btn-quiet card-answer",
+          type: "button",
+          text: t.card.answerFree,
+          on: { click: () => openEditor(task.taskId, "answer", "") },
+        }),
+      );
+    }
+    return el("div", { class: "card-ask" }, el("p", { class: "card-ask-title", text: t.card.answer }), nodes);
+  }
+
+  function reviewBlock(task, facts, t) {
+    const expanded = state.expanded.has(task.taskId);
+    const summary = facts.reviewing || t.card.result;
+    const nodes = [
+      el("p", { class: "card-result-title", text: t.card.result }),
+      el("p", {
+        class: "card-result",
+        title: summary,
+        dataset: { folded: facts.reviewing && !expanded ? "true" : "false" },
+        text: summary,
+      }),
+    ];
+    if (facts.reviewing.length > SUMMARY_FOLD_CHARS) {
+      nodes.push(
+        el("button", {
+          class: "btn btn-small btn-quiet card-expand",
+          type: "button",
+          text: expanded ? t.card.collapse : t.card.expand,
+          on: {
+            click: () => {
+              if (expanded) state.expanded.delete(task.taskId);
+              else state.expanded.add(task.taskId);
+              draw();
+            },
+          },
+        }),
+      );
+    }
+    return el("div", { class: "card-review" }, nodes);
+  }
+
   function cardNode(task, t) {
     const mine = task.mine === true;
+    const facts = cardFacts(task, t);
     const flagged = state.snapshot?.flags?.[task.taskId]?.priority === "high";
     const note = state.snapshot?.flags?.[task.taskId]?.note ?? "";
 
@@ -145,13 +322,21 @@ export function create(root) {
       "p",
       { class: "card-meta" },
       el("span", { class: "card-employee", text: employeeName(state.snapshot?.employees ?? [], task.employeeId, t.list.unassigned) }),
-      el("span", { class: "card-time", text: relativeTime(task.createdAt, Date.now(), t) }),
+      // The app's own stage clock: how long the task has been where it is now.
+      el("span", { class: "card-time", text: stageTime(task.stageChangedAt ?? task.createdAt, Date.now(), t) }),
       mine ? el("span", { class: "card-mine", text: t.list.mine }) : null,
     );
 
     const actions = el(
       "div",
       { class: "card-actions" },
+      el("button", {
+        class: "btn btn-small card-open",
+        type: "button",
+        title: t.card.openSession,
+        text: t.card.openSession,
+        on: { click: () => void openSession(task) },
+      }),
       el("button", {
         class: "btn btn-small",
         type: "button",
@@ -170,6 +355,14 @@ export function create(root) {
         text: t.card.stop,
         on: { click: () => askStop(task.taskId) },
       }),
+      facts.archivable
+        ? el("button", {
+          class: "btn btn-small btn-primary card-archive",
+          type: "button",
+          text: task.stage === "person/accept" ? t.card.accept : t.card.archive,
+          on: { click: () => void archive(task.taskId) },
+        })
+        : null,
       el("button", {
         class: "btn btn-small btn-quiet",
         type: "button",
@@ -197,6 +390,9 @@ export function create(root) {
     );
 
     const parts = [head, meta];
+    if (facts.asking) parts.push(questionBlock(task, facts, t));
+    if (facts.blocked) parts.push(el("p", { class: "card-blocked", text: facts.blocked }));
+    if (task.stage === "person/accept" && !task.archivedAt) parts.push(reviewBlock(task, facts, t));
     // `waiting` is the one stage whose own name does not say why it is idle.
     if (task.stage === "waiting" && !task.archivedAt) {
       parts.push(el("p", { class: "card-mark", text: t.columns.waitingMark }));
@@ -207,9 +403,6 @@ export function create(root) {
     parts.push(actions);
     if (state.editor?.taskId === task.taskId) parts.push(editorNode(task.taskId, state.editor.kind));
     if (state.confirmStop === task.taskId) parts.push(confirmNode(task.taskId));
-    // The card cannot open the task's session; saying so once, in the order the
-    // person would look for it, is better than a button that lies.
-    if (state.editor?.taskId !== task.taskId) parts.push(el("p", { class: "card-nomark", text: t.card.openSession }));
 
     return el(
       "article",
@@ -223,6 +416,7 @@ export function create(root) {
     const editor = state.editor;
     if (!editor || editor.taskId !== taskId) return null;
     const isNote = kind === "note";
+    const isAnswer = kind === "answer";
     const input = isNote
       ? el("input", {
         class: "control control-note",
@@ -235,14 +429,20 @@ export function create(root) {
       : el("textarea", {
         class: "control control-area",
         rows: "3",
-        dataset: { focus: `instruct:${taskId}` },
+        dataset: { focus: `${kind}:${taskId}` },
         on: { input: (event) => { editor.text = event.target.value; } },
       });
     if (!isNote) input.value = editor.text;
+    const hintText = isNote
+      ? t.card.notePlaceholder
+      : isAnswer
+        ? t.card.answerFree
+        : t.card.instructPlaceholder;
+    const sendText = isNote ? t.card.noteSave : isAnswer ? t.card.answerSend : t.card.instructSend;
     return el(
       "div",
       { class: "card-editor" },
-      isNote ? null : el("p", { class: "field-hint", text: t.card.instructPlaceholder }),
+      el("p", { class: "field-hint", text: hintText }),
       input,
       el(
         "div",
@@ -250,8 +450,16 @@ export function create(root) {
         el("button", {
           class: "btn btn-small btn-primary",
           type: "button",
-          text: isNote ? t.card.noteSave : t.card.instructSend,
-          on: { click: () => void (isNote ? saveNote(taskId) : sendInstruction(taskId)) },
+          text: sendText,
+          on: {
+            click: () => void (
+              isNote
+                ? saveNote(taskId)
+                : isAnswer
+                  ? sendAnswer(taskId, state.editor?.text ?? "")
+                  : sendInstruction(taskId)
+            ),
+          },
         }),
         el("button", {
           class: "btn btn-small btn-quiet",
@@ -379,8 +587,13 @@ export function create(root) {
     if (!state.ctx || !snapshot) return;
     staticText();
     drawFreshness();
-    const memory = rememberFocus(columns);
     const grouped = columnsOf(snapshot.tasks ?? []);
+    clear(tabs);
+    for (const id of COLUMN_ORDER) {
+      const tab = tabNode(id, grouped[id].length);
+      tabs.append(tab);
+    }
+    const memory = rememberFocus(columns);
     clear(columns);
     for (const id of COLUMN_ORDER) columns.append(columnNode(id, grouped[id]));
     restoreFocus(columns, memory);

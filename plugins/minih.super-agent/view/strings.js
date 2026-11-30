@@ -24,7 +24,7 @@ const TEXT = {
       waiting: "Waiting on you",
       queued: "Queued",
       doneToday: "Finished today",
-      sinceInstall: "counted since this plugin was installed on this computer",
+      doneTodayNote: "when the app recorded the stage it is in now",
     },
 
     // The seven stages the app reports, plus the archived row.
@@ -55,6 +55,13 @@ const TEXT = {
       minutes: (n) => `${n} min ago`,
       hours: (n) => `${n} h ago`,
       days: (n) => `${n} d ago`,
+      // How long the task has been in the stage it is in now, from the app's clock.
+      stage: {
+        justNow: "this stage just started",
+        minutes: (n) => `${n} min in this stage`,
+        hours: (n) => `${n} h in this stage`,
+        days: (n) => `${n} d in this stage`,
+      },
     },
 
     form: {
@@ -126,14 +133,37 @@ const TEXT = {
       notePlaceholder: "A note only you see",
       noteSave: "Save",
       noteClear: "Clear",
-      openSession: "Opening the task's own conversation is not available to a plugin yet.",
+      openSession: "Open the conversation",
+      openSessionFailed: "The app could not open that conversation. It may not exist any more.",
+      openSessionMissing: "That conversation is gone: the app no longer has a conversation for this task.",
+      answer: "It is waiting for your answer",
+      answerHint: "Send this answer",
+      answerFree: "Answer in your own words",
+      answerSend: "Send the answer",
+      blockedUnknown: "The app reports this task as blocked",
+      blocked: {
+        stopped: "You stopped it",
+        error: "The run ended in an error",
+        delivery: "The result could not be delivered",
+        interrupted: "The app restarted while this task was running",
+        blocked: "The employee reported being stuck",
+      },
+      archive: "Archive",
+      archiveAll: "Archive everything archivable",
+      archived: "Filed away",
+      archiveFailed: (n) => (n === 1 ? "1 task could not be filed away" : `${n} tasks could not be filed away`),
+      archiveNothing: "Nothing in this column may be filed away",
+      expand: "Show the whole summary",
+      collapse: "Show less",
+      result: "What the employee delivered",
+      accept: "Accept and archive",
     },
 
     orb: {
       running: "running",
       waiting: "waiting on you",
-      hint: "Open Super Agent in the left sidebar",
-      hintIdle: "Nothing is running",
+      hint: "Open Super Agent",
+      hintIdle: "Nothing is running. Click to open Super Agent",
     },
 
     codes: {
@@ -170,7 +200,7 @@ const TEXT = {
       waiting: "等你",
       queued: "排队",
       doneToday: "今日完成",
-      sinceInstall: "自本插件安装起统计",
+      doneTodayNote: "以应用记录的当前阶段时间为准",
     },
 
     stages: {
@@ -200,6 +230,12 @@ const TEXT = {
       minutes: (n) => `${n} 分钟前`,
       hours: (n) => `${n} 小时前`,
       days: (n) => `${n} 天前`,
+      stage: {
+        justNow: "刚进入此阶段",
+        minutes: (n) => `在此阶段 ${n} 分钟`,
+        hours: (n) => `在此阶段 ${n} 小时`,
+        days: (n) => `在此阶段 ${n} 天`,
+      },
     },
 
     form: {
@@ -271,14 +307,37 @@ const TEXT = {
       notePlaceholder: "只有你看得到的备注",
       noteSave: "保存",
       noteClear: "清除",
-      openSession: "插件目前还打不开任务自己的会话。",
+      openSession: "打开会话",
+      openSessionFailed: "应用没能打开那个会话，它可能已经不在了。",
+      openSessionMissing: "会话已经不在了：应用里没有这个任务的会话。",
+      answer: "它在等你回答",
+      answerHint: "就这么回答",
+      answerFree: "自己写一个回答",
+      answerSend: "发送回答",
+      blockedUnknown: "应用说这个任务卡住了",
+      blocked: {
+        stopped: "你把它停了",
+        error: "这一轮跑出错了",
+        delivery: "结果没能投递出去",
+        interrupted: "应用重启时它正在跑",
+        blocked: "员工自己报告卡住了",
+      },
+      archive: "归档",
+      archiveAll: "把能归档的全部归档",
+      archived: "已归档",
+      archiveFailed: (n) => `${n} 个任务没能归档`,
+      archiveNothing: "这一列里没有可以归档的任务",
+      expand: "展开整段摘要",
+      collapse: "收起",
+      result: "员工的交付摘要",
+      accept: "验收并归档",
     },
 
     orb: {
       running: "在跑",
       waiting: "等你",
-      hint: "在左侧栏打开 Super Agent",
-      hintIdle: "现在没有任务在跑",
+      hint: "打开 Super Agent",
+      hintIdle: "现在没有任务在跑，点它打开 Super Agent",
     },
 
     codes: {

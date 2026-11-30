@@ -8,15 +8,20 @@ import { fileURLToPath } from "node:url";
 import { codeText, strings, TEXT } from "../view/strings.js";
 import {
   COLUMN_ORDER,
+  blockerText,
+  canArchive,
+  cardFacts,
   columnsOf,
   employeeName,
   filterTasks,
   groupByEmployee,
   orbNumber,
   orbState,
+  question,
   relativeTime,
   stageId,
   stageLabel,
+  stageTime,
 } from "../view/model.js";
 
 const require = createRequire(import.meta.url);
@@ -93,14 +98,17 @@ test("no page builds HTML from a string", () => {
   }
 });
 
-test("the only channels a page names are the plugin's own, plus the job the host does", () => {
+test("the only channels a page names are the plugin's own, plus the jobs the host does", () => {
   // A page asks the resident store for a snapshot; it never reads the ledger
-  // itself. The host channels it may still use are its own glance-at-the-app jobs.
+  // itself. The host channels it may still use are its own glance-at-the-app jobs
+  // and the two page-only jumps, which go through `pluginBridge.invoke` and never
+  // through the plugin's channels: the plugin process is refused those two.
   const allowed = new Set([
     "super-agent.snapshot",
     "super-agent.create",
     "super-agent.send",
     "super-agent.stop",
+    "super-agent.archive",
     "super-agent.flags",
     "super-agent.columns",
     "super-agent.draft",
@@ -108,10 +116,32 @@ test("the only channels a page names are the plugin's own, plus the job the host
   ]);
   for (const { file, source } of viewSources) {
     assert.equal(/pi\.tasks|tasks\.list\(|tasks\.roster\(/.test(source), false, `${file} must not poll the app`);
-    for (const match of source.matchAll(/call\(\s*"([^"]+)"/g)) {
+    for (const match of source.matchAll(/call\(\s*"([^"]+)"[^)]*\)/g)) {
       assert.ok(allowed.has(match[1]), `${file} calls an unexpected channel: ${match[1]}`);
     }
+    // `ui.openSession` / `ui.openView` exist in a page only as a bridge call.
+    assert.equal(/call\(\s*"ui\./.test(source), false, `${file} must not forward a jump through the plugin`);
   }
+});
+
+test("the two jumps a page makes are bridge calls, and the orb asks for its own view", () => {
+  const app = read("view/app.js");
+  assert.match(app, /bridge\.invoke\(channel, payload\)/);
+  assert.match(app, /jump\("ui\.openSession", \{ sessionId \}\)/);
+  assert.match(app, /jump\("ui\.openView", \{ viewId \}\)/);
+  // The id the orb opens is the one the manifest declares for the sidebar page.
+  const manifest = JSON.parse(read("manifest.json"));
+  const orb = read("view/orb.js");
+  const declared = orb.match(/HOME_VIEW_ID = "([^"]+)"/)?.[1];
+  assert.ok(declared, "the orb names the view it opens");
+  assert.ok(
+    manifest.contributes.views.some((view) => view.id === declared && view.placement === "sidebar"),
+    `${declared} must be a sidebar view this plugin declares`,
+  );
+  // A click is the person's gesture: the click and the key both call the jump.
+  assert.match(orb, /orb\.addEventListener\("click"/);
+  assert.match(orb, /"keydown"/);
+  assert.match(orb, /state\.ctx\?\.openView\?\.\(HOME_VIEW_ID\)/);
 });
 
 test("every error code the plugin can answer with has a sentence in both languages", () => {
@@ -235,4 +265,107 @@ test("the orb is alarm-coloured only for work that waits on a person", () => {
   assert.equal(orbNumber(120), "99+");
   assert.equal(orbNumber(-1), "0");
   assert.equal(orbNumber(undefined), "0");
+});
+
+/** A board task, complete enough for the card rules. */
+function task(overrides = {}) {
+  return {
+    taskId: "task-1",
+    title: "Fix the flaky test",
+    stage: "working",
+    stageChangedAt: 1_000,
+    column: "active",
+    archivedAt: null,
+    mine: true,
+    waiting: [],
+    blocker: null,
+    result: null,
+    ...overrides,
+  };
+}
+
+test("a card's stage clock reads as time in that stage", () => {
+  const t = strings("en");
+  const zh = strings("zh-CN");
+  const now = 10 * 86_400_000;
+  assert.equal(stageTime(now - 1_000, now, t), t.time.stage.justNow);
+  assert.equal(stageTime(now - 12 * 60_000, now, t), "12 min in this stage");
+  assert.equal(stageTime(now - 3 * 3_600_000, now, t), "3 h in this stage");
+  assert.equal(stageTime(now - 2 * 86_400_000, now, t), "2 d in this stage");
+  assert.equal(stageTime(now - 12 * 60_000, now, zh), "在此阶段 12 分钟");
+  // A clock that disagrees with the app must not print a negative time.
+  assert.equal(stageTime(now + 5 * 60_000, now, t), t.time.stage.justNow);
+  assert.equal(stageTime(undefined, now, t), t.time.stage.justNow);
+});
+
+test("a task waiting for an answer shows its question and the answers offered", () => {
+  const t = strings("en");
+  const asked = task({
+    stage: "person/answer",
+    column: "waiting",
+    waiting: [
+      { question: "Ship from main?", options: ["Yes", "No"] },
+      { question: "Which branch?", options: ["main"] },
+    ],
+  });
+  assert.deepEqual(question(asked), { question: "Ship from main?", options: ["Yes", "No"] });
+  const facts = cardFacts(asked, t);
+  assert.equal(facts.asking.question, "Ship from main?");
+  assert.deepEqual(facts.asking.options, ["Yes", "No"]);
+  assert.equal(facts.answerable, true);
+  // A question with no options still has a free answer, and no option buttons.
+  assert.deepEqual(question(task({ stage: "person/answer", waiting: [{ question: "Why?" }] })).options, []);
+  // Somebody else's task cannot be answered from here: the options are not offered.
+  const theirs = cardFacts(task({ stage: "person/answer", mine: false, waiting: [{ question: "Q", options: ["A"] }] }), t);
+  assert.equal(theirs.asking.question, "Q");
+  assert.equal(theirs.answerable, false);
+  // Only the answer stage asks; every other stage has no question block.
+  assert.equal(cardFacts(task({ waiting: [{ question: "Q", options: [] }] }), t).asking, null);
+  assert.equal(question({}), null);
+});
+
+test("a blocked task says why in the app's own vocabulary", () => {
+  const en = strings("en");
+  const zh = strings("zh-CN");
+  for (const [reason, sentence] of Object.entries(en.card.blocked)) {
+    assert.equal(blockerText(task({ stage: "blocked", blocker: { reason } }), en), sentence);
+  }
+  assert.equal(blockerText(task({ stage: "blocked", blocker: { reason: "stopped" } }), zh), zh.card.blocked.stopped);
+  // A code with no sentence is named, not guessed at.
+  assert.match(blockerText(task({ stage: "blocked", blocker: { reason: "newcode" } }), en), /newcode/);
+  assert.equal(blockerText(task({ stage: "blocked", blocker: null }), en), en.card.blockedUnknown);
+  // The blocked sentence belongs to the blocked stage, and stops when archived.
+  assert.equal(cardFacts(task({ stage: "working" }), en).blocked, "");
+  assert.equal(cardFacts(task({ stage: "blocked", archivedAt: 5, blocker: { reason: "error" } }), en).blocked, "");
+  assert.equal(
+    cardFacts(task({ stage: "blocked", blocker: { reason: "interrupted" } }), en).blocked,
+    en.card.blocked.interrupted,
+  );
+});
+
+test("a task waiting for review shows the summary, and only at that stage", () => {
+  const t = strings("en");
+  const review = cardFacts(task({ stage: "person/accept", column: "waiting", result: { summary: "Twelve tests fixed." } }), t);
+  assert.equal(review.reviewing, "Twelve tests fixed.");
+  assert.equal(review.archivable, true);
+  // Before the review stage the summary is not shown, and an empty one reads as empty.
+  assert.equal(cardFacts(task({ result: { summary: "x" } }), t).reviewing, "");
+  assert.equal(cardFacts(task({ stage: "person/accept", result: null }), t).reviewing, "");
+  // Only a task this plugin created can be accepted and filed from here.
+  assert.equal(cardFacts(task({ stage: "person/accept", mine: false, result: { summary: "x" } }), t).archivable, false);
+});
+
+test("the archive button appears exactly where the app files work away", () => {
+  assert.equal(canArchive(task({ stage: "failed", column: "done" })), true);
+  assert.equal(canArchive(task({ stage: "person/accept", column: "waiting" })), true);
+  assert.equal(canArchive(task({ stage: "blocked", column: "waiting", blocker: { reason: "stopped" } })), true);
+  // Still running, blocked for another reason, somebody else's, already filed.
+  assert.equal(canArchive(task({ stage: "working", column: "active" })), false);
+  assert.equal(canArchive(task({ stage: "queued", column: "queued" })), false);
+  assert.equal(canArchive(task({ stage: "person/answer", column: "waiting" })), false);
+  assert.equal(canArchive(task({ stage: "blocked", blocker: { reason: "error" }, column: "waiting" })), false);
+  assert.equal(canArchive(task({ stage: "blocked", blocker: { reason: "interrupted" }, column: "waiting" })), false);
+  assert.equal(canArchive(task({ stage: "failed", column: "done", mine: false })), false);
+  assert.equal(canArchive(task({ stage: "failed", column: "done", archivedAt: 5 })), false);
+  assert.equal(canArchive(null), false);
 });

@@ -19,11 +19,58 @@ import * as homeSurface from "./home.js";
 import * as orbSurface from "./orb.js";
 
 /**
+ * The two jumps a page may make, straight to the host.
+ *
+ * `ui.openSession` and `ui.openView` stand for a click the person made in this
+ * page, so the host only serves them on the page bridge: the same names called
+ * from the plugin's own process are `PERMISSION_DENIED`, because a background
+ * service has nobody's screen to move. That is why these two go through
+ * `bridge.invoke` here and never through the plugin's own channels.
+ *
+ * A refusal arrives as a rejected promise with whatever the host said. The code
+ * survives when the bridge carries it; when it does not (an IPC rejection only
+ * keeps the message), the message is searched for the one code that matters
+ * here — `NOT_FOUND`, a conversation the task ledger no longer owns — so the card
+ * can say "it is gone" instead of "something failed".
+ */
+async function jump(channel, payload) {
+  const bridge = globalThis.window?.pluginBridge;
+  if (!bridge || typeof bridge.invoke !== "function") {
+    throw Object.assign(new Error("bridge unavailable"), { code: "PLUGIN_NOT_LOADED" });
+  }
+  try {
+    await bridge.invoke(channel, payload);
+  } catch (error) {
+    const code = typeof error?.code === "string" && error.code ? error.code : "";
+    if (!code && /\bNOT_FOUND\b/.test(String(error?.message ?? ""))) {
+      throw Object.assign(new Error(String(error.message)), { code: "NOT_FOUND" });
+    }
+    throw code ? error : Object.assign(new Error(String(error?.message ?? error)), { code: "FAILED" });
+  }
+}
+
+/** Open one task's own conversation, as the sidebar's own row would. */
+function openSession(task) {
+  const sessionId = typeof task?.sessionId === "string" ? task.sessionId : "";
+  if (!sessionId) {
+    return Promise.reject(Object.assign(new Error("no session"), { code: "NOT_FOUND" }));
+  }
+  return jump("ui.openSession", { sessionId });
+}
+
+/** Bring one of this plugin's own views forward: the orb's whole purpose. */
+function openView(viewId) {
+  return jump("ui.openView", { viewId });
+}
+
+/**
  * How often a page asks the plugin for a snapshot.
  *
- * That is a call into the plugin process, not into the app: the store reads the
- * app's ledger on its own 15-second (60 when nothing is open) cadence, so five
- * pages on screen still cost the host one read.
+ * That is a call into the plugin process, not into the app: the store merges the
+ * stage change the app pushes the moment it arrives, and reads the ledger itself
+ * only as a fallback (once a minute while a page is open, every five minutes when
+ * nothing is). Five pages on screen therefore still cost the host one read, and a
+ * page that polls every five seconds costs the app nothing.
  */
 const POLL_MS = 5_000;
 
@@ -125,6 +172,10 @@ function render() {
     call,
     clientId: state.clientId,
     refresh: ({ quiet } = {}) => refresh({ quiet }),
+    // The two host jumps are handed to a surface, never performed here: each one
+    // is a click in a page, and the surface is what knows which task it belongs to.
+    openSession,
+    openView,
   });
 }
 

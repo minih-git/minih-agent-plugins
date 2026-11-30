@@ -678,6 +678,50 @@ ul {
 .board-retry {
   height: 24px;
 }
+/*
+ * The four columns, and the tabs that bring one into view.
+ *
+ * The panel's default width fits two columns and the person may narrow it
+ * further, so the strip scrolls sideways instead of shrinking every card into a
+ * column of ellipses. A two-by-two grid would have kept the whole board visible
+ * but broken the one thing the board is for: work moving left to right between
+ * columns. The tabs are the keyboard-and-trackpad answer to "where is the
+ * finished column" on a narrow panel.
+ */
+.board-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.board-tab {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 3px 9px;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.board-tab:hover {
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+.board-tab[aria-selected="true"] {
+  border-color: color-mix(in oklab, var(--accent) 45%, var(--line));
+  color: var(--ink);
+  background: var(--surface-hover);
+}
+
+.board-tab:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--accent) 60%, transparent);
+  outline-offset: 1px;
+}
 
 .columns {
   display: flex;
@@ -857,8 +901,91 @@ ul {
   overflow-wrap: anywhere;
 }
 
-.card-nomark {
+/* What a card is asking for: a question with its answers, a reason it is stuck,
+   or the summary to review. Each block is its own box so a card can carry only
+   the one that applies. */
+.card-ask,
+.card-review {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-radius: var(--radius-sm);
+  padding: 7px 8px;
+  background: var(--surface-sunken);
+}
+
+.card-ask-title,
+.card-result-title {
   color: var(--ink-muted);
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.card-question {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.4;
+  /* Two lines on the card, the whole question in its tooltip. */
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.card-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.card-option {
+  height: 24px;
+}
+
+.card-answer {
+  align-self: flex-start;
+  height: 24px;
+}
+
+.card-blocked {
+  border-left: 2px solid color-mix(in oklab, var(--warn) 65%, var(--line));
+  padding-left: 7px;
+  color: var(--warn);
+  font-size: 11.5px;
+}
+
+.card-result {
+  color: var(--ink-soft);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Three lines until the person asks for the rest. */
+.card-result[data-folded="true"] {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.card-expand {
+  align-self: flex-start;
+  height: 24px;
+}
+
+.card-open,
+.card-archive,
+.task-open {
+  height: 24px;
+}
+
+.column-archive {
+  height: 22px;
+  margin-left: auto;
   font-size: 10.5px;
 }
 
