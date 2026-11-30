@@ -27,8 +27,11 @@ One sentence in, one task card out — and the model never creates the task.
   configured and **consumes tokens on your own account**. The sentence is never
   logged and the model's raw answer is never stored; the sentence is kept with the
   form's draft so a reload does not lose it.
-- The plugin still reads no conversation and copies no task row, and the permission
-  ceiling it may request is still `accept-edits`.
+- The form now sends the app's own names for its two ceilings: **read only** is
+  `ask` and **accept edits** is `accept-edits`. 0.2.0 sent `read-only`, which
+  `pi.tasks.create` refuses as `INVALID_ARGUMENT`, so a form submitted with
+  read-only selected never created a task. `auto` is still never requested, and
+  the plugin still reads no conversation and copies no task row.
 
 ## 0.2.0
 

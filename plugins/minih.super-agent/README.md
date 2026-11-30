@@ -22,7 +22,8 @@ and turns into a warning when the model itself says it is guessing.
 **The model never creates a task.** What it returns is a draft — data, not an
 instruction — and every field of it is checked against the roster before you see
 it: an employee or project id the app does not report becomes empty, a permission
-ceiling outside `read-only` and `accept-edits` becomes `accept-edits`, and an
+ceiling outside `read-only` and `accept-edits` becomes `accept-edits` (the form's
+"read only" is sent as the app's own `ask`), and an
 answer that is not a task card is reported as such instead of being guessed at.
 You change anything you like and press **Start the task**, which is the same
 `tasks.create` call the hand-typed form has always used. There is no second way to
@@ -52,6 +53,7 @@ open and every 5 minutes when nothing is.
 
 Pick an employee, a title and the instructions, optionally a project and a
 permission ceiling (`read-only` or `accept-edits`), and press **Start the task**.
+The app names those two ceilings `ask` and `accept-edits`; `auto` is never sent.
 The app starts it immediately — that is the app's behaviour, not this plugin's.
 The form keeps what you typed: it is saved to the plugin's own data folder a moment
 after you stop typing and refilled the next time you open the page, and disabling

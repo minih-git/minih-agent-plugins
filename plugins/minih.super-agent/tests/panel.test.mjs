@@ -255,9 +255,9 @@ test("the form becomes exactly one tasks.create call, with the ceiling clamped",
   await session.cleanup();
 });
 
-test("a page cannot ask for auto, and only the two declared ceilings get through", async () => {
+test("a page cannot ask for auto, and the two ceilings map to the app's own names", async () => {
   const session = await load();
-  for (const requested of ["auto", "accept-edits"]) {
+  for (const requested of ["auto", "accept-edits", "read-write"]) {
     await session.main.onPanelInvoke("super-agent.create", {
       employeeId: "emp-1",
       title: "T",
@@ -271,9 +271,12 @@ test("a page cannot ask for auto, and only the two declared ceilings get through
     prompt: "P",
     maxPermission: "read-only",
   });
+  // `pi.tasks.create` accepts `ask | accept-edits | auto` (spec 07-plugins/03
+  // §tasks); the form's own "read only" is the app's `ask`, which is what stops
+  // edits without asking. `auto` is never sent, whatever the page asks for.
   assert.deepEqual(
     session.fake.calls.create.map((call) => call.maxPermission),
-    ["accept-edits", "accept-edits", "read-only"],
+    ["accept-edits", "accept-edits", "accept-edits", "ask"],
   );
   await session.cleanup();
 });

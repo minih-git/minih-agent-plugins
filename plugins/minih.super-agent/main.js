@@ -134,13 +134,20 @@ async function ensureFresh() {
   if (!stamp || Date.now() - stamp >= POLL_OPEN_MS) await store.refresh();
 }
 
+/**
+ * The form, sent as exactly one `tasks.create`.
+ *
+ * The picker offers two ceilings, and the app knows two names for them: its own
+ * `ask` is "no file edits without asking", which is the same promise as this
+ * form's "read only", and `accept-edits` is the same word on both sides. The
+ * app's third mode, `auto`, is never requested — the manifest ceiling is
+ * `accept-edits`, and a plugin may not remove the person's approval step.
+ */
 async function createTask(payload) {
   const employeeId = requireText(payload?.employeeId, "employeeId", metaFile.LIMITS.employeeId);
   const title = requireText(payload?.title, "title", MAX_TITLE);
   const prompt = requireText(payload?.prompt, "prompt", metaFile.LIMITS.prompt);
-  // `auto` is never requested: the host refuses it for plugin-created tasks, and
-  // the manifest ceiling is `accept-edits` anyway.
-  const maxPermission = payload?.maxPermission === "read-only" ? "read-only" : "accept-edits";
+  const maxPermission = payload?.maxPermission === "read-only" ? "ask" : "accept-edits";
   const projectId = projectIdOf(payload?.projectId);
   const created = await store.create({
     employeeId,
