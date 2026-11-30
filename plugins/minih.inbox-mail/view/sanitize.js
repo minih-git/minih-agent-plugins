@@ -97,11 +97,23 @@ export function extractStyles(rawHtml) {
 }
 
 /**
+ * The one `data:` URL a body may carry into the frame.
+ *
+ * The plugin bakes a mail's own `cid:` images in as `data:image/<raster>;base64,…`
+ * (see `lib/body.js`), and those are the only inline images that are not a
+ * request. A `data:` URL of any other type — an SVG document, an HTML page, a
+ * font — is not an image the panel ever wrote, so it does not stay.
+ */
+const INLINE_IMAGE = /^data:image\/(?:png|jpeg|gif|webp);base64,/i;
+
+/**
  * `{ html, blockedHtml, styles, links, remoteImages }`.
  *
  * `blockedHtml` is the default view (remote images swapped for a transparent
  * pixel); `html` is the same document with the original sources restored, used
- * only after the user presses "show remote images" for this one message.
+ * only after the user presses "show remote images" for this one message. An inline
+ * image is in both: it is the message's own bytes, so it is not a remote resource
+ * and needs no permission.
  */
 export function prepareBody(rawHtml) {
   // The styles come from the raw document, not from the sanitized one: DOMPurify
@@ -140,10 +152,21 @@ export function prepareBody(rawHtml) {
   let remoteImages = 0;
   for (const image of doc.querySelectorAll("img")) {
     const src = image.getAttribute("src") ?? "";
-    if (!isRemoteUrl(src)) continue;
-    remoteImages += 1;
-    image.setAttribute("data-remote-src", src);
-    image.setAttribute("src", TRANSPARENT_PIXEL);
+    // An inline image is the message's own bytes, already inside the document: it
+    // is not a request, so it is neither counted nor blocked.
+    if (INLINE_IMAGE.test(src)) continue;
+    if (isRemoteUrl(src)) {
+      remoteImages += 1;
+      image.setAttribute("data-remote-src", src);
+      image.setAttribute("src", TRANSPARENT_PIXEL);
+      continue;
+    }
+    // Anything else cannot be resolved by the frame: a `cid:` whose part was not
+    // baked in (an unknown type, a body cut short, a part the message never
+    // carried), a relative path, or a `data:` URL of a type the panel never writes.
+    // The broken-image icon it would draw is worse than no image, and the part is
+    // still listed under the body where it can be saved.
+    image.removeAttribute("src");
   }
   const blockedHtml = doc.body.innerHTML;
   for (const image of doc.querySelectorAll("img[data-remote-src]")) {

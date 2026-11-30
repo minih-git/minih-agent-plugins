@@ -259,6 +259,16 @@ carries its own `default-src 'none'` policy, so nothing remote loads either. Rem
 images stay blocked until you press "show remote images" for that one message, so a
 tracking pixel never learns that you opened the mail.
 
+**A picture the mail carries is shown where the mail put it.** A message that points
+at its own image by `Content-ID` — a logo in a signature, a screenshot pasted into
+the body — gets that image baked into the document as a `data:` URL, so it appears
+in place and makes no request of its own; it is not a remote resource, so it needs no
+"show remote images" and is not counted as one. Only PNG, JPEG, GIF and WebP are
+handled that way: an SVG or an unknown type stays in the attachment list under the
+body, as does a picture the body was too large to download whole. Inline images are
+not attachment cards any more, and a `cid:` the plugin could not bake in is dropped
+rather than drawn as a broken image.
+
 **A link works where it is written.** Pressing one inside the body opens the address
 in your browser, through the host (`inbox.openExternal`); a `mailto:` opens this
 panel's composer with the recipient, subject and body the link named. Only an address

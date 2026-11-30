@@ -2103,12 +2103,15 @@ test("an inline image and a PDF are saved and forwarded by part, not by list pos
     const snapshot = await checkUntil(plugin, 1);
     const target = snapshot.messages[0];
     const opened = await panel(plugin, "inbox.openMessage", { accountId: "acc_1", key: target.key });
+    // The body points at the image, so the image is in the body and not in the list;
+    // the PDF beside it is still a file to save.
+    assert.match(
+      opened.message.html,
+      new RegExp(`data:image/png;base64,${Buffer.from(INLINE_PNG).toString("base64")}`),
+    );
     assert.deepEqual(
       opened.message.attachments.map((file) => [file.part, file.filename]),
-      [
-        ["1.2", "image/png"],
-        ["2", "report.pdf"],
-      ],
+      [["2", "report.pdf"]],
     );
     // Clicking the image saves the image.
     const image = await panel(plugin, "inbox.saveAttachment", {
@@ -3279,6 +3282,150 @@ test("a cached body under an envelope with no UIDVALIDITY is checked against the
       connectsAfterFirst + 1,
       "an envelope without a UIDVALIDITY still checks the era on the server",
     );
+  } finally {
+    await plugin.onUnload();
+    rmSync(host.dataPath, { recursive: true, force: true });
+  }
+});
+
+/**
+ * A message whose body is one `multipart/related`: an HTML part that points at a
+ * logo by `cid:`, and the logo itself as a named image part.
+ *
+ * This is the shape a mail client produces for a signature or a pasted screenshot,
+ * and the shape that used to arrive as a broken image plus a download card.
+ */
+function relatedMessageRaw({ contentId = "<logo@example.com>", type = "image/png", payload = "QUJD" } = {}) {
+  return [
+    "MIME-Version: 1.0",
+    "Subject: with a logo",
+    'Content-Type: multipart/related; boundary="R"',
+    "",
+    "--R",
+    "Content-Type: text/html; charset=utf-8",
+    "",
+    '<p>quarterly <img src="cid:logo@example.com" alt="logo"></p>',
+    "--R",
+    `Content-Type: ${type}; name="logo.png"`,
+    "Content-Transfer-Encoding: base64",
+    `Content-ID: ${contentId}`,
+    "Content-Disposition: inline",
+    "",
+    payload,
+    "--R--",
+    "",
+  ].join("\r\n");
+}
+
+test("an inline image is shown in the body, not offered as a download", async () => {
+  const server = createFakeServer({ uidNext: 1 });
+  const host = fakeHost({ instances: [oneAccount()], servers: { "mailbox#acc_1": server } });
+  const plugin = await loadWith(host);
+  try {
+    await waitForPolls(host);
+    server.add(message({ uid: 1, messageId: "<logo@example.com>", raw: relatedMessageRaw() }));
+    host.emit("plugin:settingsChanged", {});
+    await waitFor(async () => (await panel(plugin, "inbox.snapshot")).snapshot.messages.length === 1, {
+      label: "the message list",
+    });
+    const opened = await panel(plugin, "inbox.openMessage", { accountId: "acc_1", key: "<logo@example.com>" });
+    assert.equal(opened.ok, true);
+    // The picture is in the document the panel renders: the frame's CSP allows
+    // `data:` images, so this one needs no permission and no request.
+    assert.match(opened.message.html, /<img src="data:image\/png;base64,QUJD" alt="logo">/);
+    assert.doesNotMatch(opened.message.html, /cid:/);
+    // And it is not a card under the body: the reader already sees it.
+    assert.deepEqual(opened.message.attachments, []);
+    // Nothing was fetched for the image beyond the one body the open needs.
+    assert.equal(server.bodyFetches.length, 1);
+    // The reply that quotes this message parses the same bytes without the inline
+    // step, so a quoted original never carries base64 its reader already has.
+    const reply = await panel(plugin, "inbox.draft", { accountId: "acc_1", key: "<logo@example.com>", kind: "reply" });
+    assert.equal(reply.ok, true);
+  } finally {
+    await plugin.onUnload();
+    rmSync(host.dataPath, { recursive: true, force: true });
+  }
+});
+
+test("an inline image that is not a raster format stays a download", async () => {
+  const server = createFakeServer({ uidNext: 1 });
+  const host = fakeHost({ instances: [oneAccount()], servers: { "mailbox#acc_1": server } });
+  const plugin = await loadWith(host);
+  try {
+    await waitForPolls(host);
+    server.add(
+      message({
+        uid: 1,
+        messageId: "<svg@example.com>",
+        raw: relatedMessageRaw({ type: "image/svg+xml", payload: "PHN2Zz48L3N2Zz4=" }),
+      }),
+    );
+    host.emit("plugin:settingsChanged", {});
+    await waitFor(async () => (await panel(plugin, "inbox.snapshot")).snapshot.messages.length === 1, {
+      label: "the message list",
+    });
+    const opened = await panel(plugin, "inbox.openMessage", { accountId: "acc_1", key: "<svg@example.com>" });
+    assert.doesNotMatch(opened.message.html, /data:/);
+    assert.deepEqual(
+      opened.message.attachments.map((file) => [file.part, file.filename, file.type]),
+      [["2", "logo.png", "image/svg+xml"]],
+    );
+  } finally {
+    await plugin.onUnload();
+    rmSync(host.dataPath, { recursive: true, force: true });
+  }
+});
+
+test("a POP3 message with an inline image shows it too", async () => {
+  // POP3 has no way to ask for one MIME part, so the whole message arrives in one
+  // `RETR` and the same parser sees it: the inline image is baked in from those
+  // bytes exactly as it is over IMAP.
+  const bodyText = [
+    "--R",
+    "Content-Type: text/html; charset=utf-8",
+    "",
+    '<p>quarterly <img src="cid:logo@example.com"></p>',
+    "--R",
+    'Content-Type: image/png; name="logo.png"',
+    "Content-Transfer-Encoding: base64",
+    "Content-ID: <logo@example.com>",
+    "Content-Disposition: inline",
+    "",
+    "QUJD",
+    "--R--",
+    "",
+  ].join("\r\n");
+  const server = createFakePop3Server({ messages: [] });
+  const host = fakeHost({
+    instances: [
+      {
+        instanceId: "acc_1",
+        username: "owner@example.com",
+        fields: { server: "pop.example.com", port: "995", protocol: "pop3", security: "tls" },
+      },
+    ],
+    servers: { "mailbox#acc_1": server },
+  });
+  const plugin = await loadWith(host);
+  try {
+    await waitForPolls(host);
+    // Mail that was already there when the account was added is a baseline, not new
+    // mail: the message has to arrive after the first poll to be listed.
+    server.deliver(
+      popMessage({
+        uidl: "AAA",
+        subject: "with a logo",
+        messageId: "<logo@example.com>",
+        extraHeaders: ['Content-Type: multipart/related; boundary="R"'],
+        body: bodyText,
+      }),
+    );
+    await checkUntil(plugin, 1, "the POP3 message");
+    const opened = await panel(plugin, "inbox.openMessage", { accountId: "acc_1", key: "pop3:AAA" });
+    assert.equal(opened.ok, true);
+    assert.match(opened.message.html, /data:image\/png;base64,QUJD/);
+    assert.deepEqual(opened.message.attachments, []);
   } finally {
     await plugin.onUnload();
     rmSync(host.dataPath, { recursive: true, force: true });

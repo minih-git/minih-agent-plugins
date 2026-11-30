@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.9.1
+
+- **A picture the mail carries is shown where the mail put it.** A message that
+  points at its own image with `<img src="cid:…">` — a logo in a signature, a
+  screenshot pasted into the body — used to arrive as a broken image in the body
+  *and* a download card under it. The parser now reads each part's `Content-ID`, and
+  opening a message bakes the image the HTML references into the document as a
+  `data:` URL, so it renders in place and the part leaves the attachment list.
+  Nothing is fetched: those are the message's own bytes, and the frame's
+  `img-src data:` policy already allowed exactly that.
+- **What stays a download.** Only PNG, JPEG, GIF and WebP are baked in — an SVG or an
+  unknown type is still a card under the body, because the frame has no business
+  rendering it inline. A picture the body was cut short of is not baked in either
+  (the download is capped at 1 MiB, and half an image is a broken image), and an
+  inline image the HTML never references is still a file the sender sent. A `cid:`
+  the plugin could not resolve is dropped instead of drawn as a broken image.
+- **Two versions of the body, and only one of them inlines.** The reading pane gets
+  the baked-in document; a reply or a forward parses the same bytes without it, so a
+  quoted original never carries megabytes of base64 its reader already has. The
+  agent's `mail_read_message` is unchanged: it returns text and the attachment list,
+  which no longer contains an inline image the panel now shows.
+- A message that arrives truncated still shows the inline images that arrived whole;
+  the `Content-ID` match ignores angle brackets, case and percent-encoding, because
+  senders disagree about all three.
+
 ## 0.9.0
 
 - **A conversation is one row.** Mail that answers earlier mail now sits under one

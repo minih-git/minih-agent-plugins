@@ -32,13 +32,13 @@ const HOSTNAME = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
 const CONTRIB_ID = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
 const localized = (value) => Boolean(value && typeof value === "object" && value.en && value["zh-CN"]);
 
-test("the plugin is published as minih.inbox-mail 0.9.0, named Mail Assistant, versioned with its package", () => {
+test("the plugin is published as minih.inbox-mail 0.9.1, named Mail Assistant, versioned with its package", () => {
   assert.equal(manifest.schemaVersion, 1);
   assert.equal(manifest.id, "minih.inbox-mail", "the id is what installed users' data hangs off");
   assert.equal(manifest.name, "Mail Assistant");
   assert.equal(manifest.i18n.en.name, "Mail Assistant");
   assert.equal(manifest.i18n["zh-CN"].name, "邮件助手");
-  assert.equal(manifest.version, "0.9.0");
+  assert.equal(manifest.version, "0.9.1");
   assert.equal(manifest.version, pkg.version);
   assert.equal(manifest.main, "main.js");
   assert.ok(exists(manifest.main), "the entry point must be in the tree");
@@ -357,6 +357,10 @@ test("the safety notes describe the panel honestly, in both languages", () => {
   assert.match(en, /same-origin only so that the panel can answer those clicks/);
   assert.match(en, /a mailto: link opens the panel's own composer/);
   assert.match(en, /remote images stay blocked/i);
+  // Since 0.9.1 an image the mail itself carries is shown in place, and the notes
+  // say so in the same breath as the remote-image rule it is not part of.
+  assert.match(en, /an image the mail itself carries is baked into the body as a data: URL/);
+  assert.match(en, /only PNG, JPEG, GIF and WebP/);
   // The one-line preview and the recipients it now keeps, and their bounds.
   assert.match(en, /at most 140 characters of plain-text summary/);
   assert.match(en, /few headers \(sender, subject, to, cc, date, Message-ID/);
@@ -410,6 +414,8 @@ test("the safety notes describe the panel honestly, in both languages", () => {
   assert.match(zh, /从不放开脚本/);
   assert.match(zh, /mailto 链接则打开面板自己的写信界面/);
   assert.match(zh, /远程图片默认拦截/);
+  assert.match(zh, /cid 内嵌图片会以 data: 形式直接显示/);
+  assert.match(zh, /仅限 PNG、JPEG、GIF、WebP/);
   // The body cache, said the same way in Chinese: plain bytes on this computer,
   // bounded, expiring, and emptied from the panel.
   assert.match(zh, /正文缓存（body-cache）/);

@@ -117,6 +117,9 @@ test("an attachment is listed by name, size and the MIME part it occupies", () =
       part: "2",
       type: "application/pdf",
       encoding: "base64",
+      // Since 0.9.1 an attachment says which `Content-ID` it carries, so the panel
+      // can tell an inline picture from a file to download.
+      contentId: "",
     },
   ]);
   // Listing never carries the bytes: a download asks for them separately.
@@ -380,4 +383,169 @@ test("a name sent as an RFC 2231 continuation is read the same as the server rea
   // `filename` would have no name at all — and nothing to check a save against.
   assert.equal(body.parseMessage(raw).attachments[0].filename, "季度报告.pdf");
   assert.equal(body.selectAttachment(raw, "2", { filename: "季度报告.pdf" }).filename, "季度报告.pdf");
+});
+
+/**
+ * A `multipart/related` message: one HTML part that points at one image by `cid:`,
+ * plus the image part itself, the way a mail client writes a logo or a screenshot.
+ *
+ * `image` is the raw base64 payload, `contentId` the header as the sender wrote it,
+ * and `reference` the `src` as the HTML wrote it — the two are allowed to disagree
+ * about brackets and case, which is what most clients produce.
+ */
+function relatedWithImage({
+  html = '<p>quarterly <img src="cid:img1"></p>',
+  image = "QUJD",
+  type = "image/png",
+  contentId = "<img1>",
+  name = 'name="logo.png"',
+  disposition = "inline",
+  truncatedTail = "",
+} = {}) {
+  const lines = [
+    'Content-Type: multipart/related; boundary="R"',
+    "",
+    "--R",
+    "Content-Type: text/html; charset=utf-8",
+    "",
+    html,
+    "--R",
+    `Content-Type: ${type}; ${name}`,
+    "Content-Transfer-Encoding: base64",
+    `Content-ID: ${contentId}`,
+    `Content-Disposition: ${disposition}`,
+    "",
+    image,
+    "--R--",
+    "",
+  ];
+  return Buffer.from(`${lines.join("\r\n")}${truncatedTail}`, "utf8");
+}
+
+/** The reading pane's parse: what `inbox.openMessage` hands the panel. */
+const reading = (raw, options) => body.parseMessage(raw, { inlineImages: true, ...options });
+
+test("an image the HTML references by cid is baked into the body, not listed as an attachment", () => {
+  const raw = relatedWithImage();
+  const parsed = reading(raw);
+  // The `src` is a data: URL of the image's own bytes: no request, and nothing for
+  // the frame's CSP to refuse.
+  assert.match(parsed.html, /<img src="data:image\/png;base64,QUJD">/);
+  // A part the body already carries is not an attachment card any more.
+  assert.deepEqual(parsed.attachments, []);
+  // The plain parse — what a reply quotes — is unchanged, so a quoted message never
+  // grows by megabytes of base64.
+  const quoted = body.parseMessage(raw);
+  assert.match(quoted.html, /cid:img1/);
+  assert.deepEqual(quoted.attachments.map((file) => file.part), ["2"]);
+});
+
+test("a Content-ID matches without its brackets and without its case", () => {
+  const bare = reading(relatedWithImage({ contentId: "IMG1", html: '<img src="cid:img1">' }));
+  assert.match(bare.html, /data:image\/png;base64,QUJD/);
+  assert.deepEqual(bare.attachments, []);
+
+  const angled = reading(relatedWithImage({ contentId: "<Img1>", html: '<img src="CID:IMG1">' }));
+  assert.match(angled.html, /data:image\/png;base64,QUJD/);
+  assert.deepEqual(angled.attachments, []);
+
+  // A percent-encoded reference is the same id: some clients escape the `@`.
+  const escaped = reading(
+    relatedWithImage({ contentId: "<logo@example.com>", html: '<img src="cid:logo%40example.com">' }),
+  );
+  assert.match(escaped.html, /data:image\/png;base64,QUJD/);
+});
+
+test("an inline image the HTML never references stays an attachment", () => {
+  const parsed = reading(relatedWithImage({ html: "<p>no picture here</p>" }));
+  assert.doesNotMatch(parsed.html, /data:/);
+  assert.deepEqual(
+    parsed.attachments.map((file) => [file.part, file.filename, file.contentId]),
+    [["2", "logo.png", "img1"]],
+  );
+});
+
+test("only png, jpeg, gif and webp are baked in; anything else stays downloadable", () => {
+  for (const type of ["image/png", "image/jpeg", "image/gif", "image/webp"]) {
+    const parsed = reading(relatedWithImage({ type }));
+    assert.match(parsed.html, new RegExp(`data:${type};base64,QUJD`), type);
+    assert.deepEqual(parsed.attachments, [], type);
+  }
+  // An SVG is a document, not a picture: the frame must not be handed one as an
+  // inline image, and the part stays in the list where it can be saved.
+  for (const type of ["image/svg+xml", "image/tiff", "application/octet-stream"]) {
+    const parsed = reading(relatedWithImage({ type }));
+    assert.doesNotMatch(parsed.html, /data:/, type);
+    assert.match(parsed.html, /cid:img1/, type);
+    assert.deepEqual(parsed.attachments.map((file) => file.part), ["2"], type);
+  }
+});
+
+test("a body cut short does not bake in the part it cut", () => {
+  const raw = relatedWithImage();
+  const text = raw.toString("utf8");
+  // The download stopped inside the image's base64: the part's bytes are a prefix,
+  // and a half an image is a broken image.
+  const cut = Buffer.from(text.slice(0, text.indexOf("QUJD") + 2), "utf8");
+  const parsed = reading(cut, { truncated: true });
+  assert.doesNotMatch(parsed.html, /data:/);
+  assert.deepEqual(parsed.attachments.map((file) => file.part), ["2"]);
+
+  // An image that arrived whole before the cut is still baked in, and only the cut
+  // part stays in the list.
+  const withPdf = Buffer.from(
+    [
+      'Content-Type: multipart/mixed; boundary="M"',
+      "",
+      "--M",
+      'Content-Type: multipart/related; boundary="R"',
+      "",
+      "--R",
+      "Content-Type: text/html; charset=utf-8",
+      "",
+      '<img src="cid:img1">',
+      "--R",
+      "Content-Type: image/png",
+      "Content-Transfer-Encoding: base64",
+      "Content-ID: <img1>",
+      "",
+      "QUJD",
+      "--R--",
+      "--M",
+      "Content-Type: application/pdf",
+      'Content-Disposition: attachment; filename="big.pdf"',
+      "",
+      "JVBERi0xLjQK",
+      "--M--",
+      "",
+    ].join("\r\n"),
+    "utf8",
+  );
+  const partial = withPdf.subarray(0, withPdf.indexOf("JVBERi0xLjQK") + 4);
+  const mixed = reading(partial, { truncated: true });
+  assert.match(mixed.html, /data:image\/png;base64,QUJD/);
+  assert.deepEqual(mixed.attachments.map((file) => [file.part, file.filename]), [["2", "big.pdf"]]);
+});
+
+test("one cid referenced several times is replaced everywhere and listed nowhere", () => {
+  const parsed = reading(
+    relatedWithImage({ html: '<p><img src="cid:img1"> and <img alt="again" src=\'cid:img1\'></p>' }),
+  );
+  assert.equal(parsed.html.match(/data:image\/png;base64,QUJD/g).length, 2);
+  assert.doesNotMatch(parsed.html, /cid:/);
+  assert.deepEqual(parsed.attachments, []);
+});
+
+test("an http image is not a cid, and is left for the panel to block", () => {
+  const parsed = reading(relatedWithImage({ html: '<img src="https://tracker.example.com/p.gif">' }));
+  assert.match(parsed.html, /https:\/\/tracker\.example\.com\/p\.gif/);
+  assert.doesNotMatch(parsed.html, /data:/);
+  // The image part is still there, unreferenced, so it stays downloadable.
+  assert.deepEqual(parsed.attachments.map((file) => file.part), ["2"]);
+});
+
+test("a cid the message never carried is left alone for the panel to drop", () => {
+  const parsed = reading(relatedWithImage({ html: '<img src="cid:missing">' }));
+  assert.match(parsed.html, /cid:missing/);
+  assert.deepEqual(parsed.attachments.map((file) => file.part), ["2"]);
 });

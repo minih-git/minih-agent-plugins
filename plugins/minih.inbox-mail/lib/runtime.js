@@ -1131,7 +1131,14 @@ function createRuntime(deps) {
         }
       }
       if (!stored) fillEnvelopeFromHeaders(envelope, fetched.body);
-      const parsed = body.parseMessage(fetched.body);
+      // The reading pane's parse: the images the HTML references by `cid:` are
+      // baked into the document as `data:` URLs, so a screenshot shows where the
+      // sender put it instead of arriving as a card to download. `truncated` is what
+      // tells the parser the last part may be a prefix of a file.
+      const parsed = body.parseMessage(fetched.body, {
+        inlineImages: true,
+        truncated: fetched.truncated === true,
+      });
       return {
         accountId: record.instanceId,
         accountLabel: record.label,

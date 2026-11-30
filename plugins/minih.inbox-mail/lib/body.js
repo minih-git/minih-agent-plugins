@@ -28,6 +28,16 @@ const MAX_PARTS = 120;
 const MAX_DEPTH = 6;
 const MAX_FILENAME = 200;
 
+/**
+ * The image types the reading pane bakes into the body as `data:` URLs.
+ *
+ * A raster format only: an SVG is a document that can carry references of its own,
+ * and an unknown type is something the frame has no business rendering inline.
+ * Everything outside this list stays an attachment, where the user can still save
+ * it.
+ */
+const INLINE_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+
 function asBytes(value) {
   if (Buffer.isBuffer(value)) return value;
   if (value instanceof Uint8Array) return Buffer.from(value);
@@ -153,12 +163,24 @@ function decodeQuotedPrintable(bytes) {
  * part is trimmed of the one trailing line break the format adds.
  */
 function splitMultipart(bytes, boundary) {
+  return splitMultipartState(bytes, boundary).parts;
+}
+
+/**
+ * The same split, plus whether the closing delimiter was actually there.
+ *
+ * A body the download cut short ends inside a part, with no `--boundary--` after
+ * it: that last part's bytes are a prefix of a file, and a prefix of an image is a
+ * broken image. The flag is how `walk` knows which part cannot be trusted.
+ */
+function splitMultipartState(bytes, boundary) {
   const text = asBytes(bytes).toString("latin1");
-  if (!boundary) return [];
+  if (!boundary) return { parts: [], closed: false };
   const marker = `--${boundary}`;
   const parts = [];
+  let closed = false;
   let index = text.indexOf(marker);
-  if (index < 0) return [];
+  if (index < 0) return { parts, closed };
   while (index >= 0) {
     // Only a line start counts: a boundary inside a value is content.
     const atLineStart = index === 0 || text[index - 2] === "\r" || text[index - 1] === "\n";
@@ -167,7 +189,10 @@ function splitMultipart(bytes, boundary) {
       index = text.indexOf(marker, index + 1);
       continue;
     }
-    if (after.startsWith(`${marker}--`)) break;
+    if (after.startsWith(`${marker}--`)) {
+      closed = true;
+      break;
+    }
     let start = index + marker.length;
     if (text.startsWith("\r\n", start)) start += 2;
     else if (text[start] === "\n") start += 1;
@@ -182,7 +207,7 @@ function splitMultipart(bytes, boundary) {
     parts.push(Buffer.from(chunk.endsWith("\r") ? chunk.slice(0, -1) : chunk, "latin1"));
     index = next + 1;
   }
-  return parts;
+  return { parts, closed };
 }
 
 /** A filename the panel can print: no control characters, bounded length. */
@@ -253,6 +278,30 @@ function textOf(headers, body) {
 }
 
 /**
+ * A `Content-ID` as one comparable id: no angle brackets, no surrounding space,
+ * percent-decoded, lower case.
+ *
+ * `cid:` references and `Content-ID` headers disagree about brackets and case all
+ * the time (Outlook writes `<IMG1>`, the HTML says `cid:img1`), and some clients
+ * percent-encode the `@`; none of that makes it a different image.
+ */
+function normalizeContentId(value) {
+  const text = String(value ?? "")
+    .trim()
+    .replace(/^</, "")
+    .replace(/>$/, "")
+    .trim();
+  if (!text) return "";
+  let decoded = text;
+  try {
+    decoded = decodeURIComponent(text);
+  } catch {
+    decoded = text;
+  }
+  return decoded.trim().toLowerCase();
+}
+
+/**
  * Walk one MIME entity, collecting what the panel shows.
  *
  * `partPrefix` is the IMAP section number this entity occupies, or would pass
@@ -265,8 +314,16 @@ function textOf(headers, body) {
  *
  * `state.collectData` keeps each attachment's decoded bytes, which only a
  * download asks for: listing a message's attachments must not hold their content.
+ * The one exception is an image the reading pane may have to bake into the body —
+ * `state.collectInline` decodes those, because a `cid:` image that cannot be
+ * decoded cannot be shown, and the HTML is only read after this walk.
+ *
+ * `complete` says whether this entity's bytes reached the end of their part. A
+ * body the download cut short ends inside a part with no closing delimiter after
+ * it, and a prefix of an image is a broken image, so that part is remembered as
+ * incomplete and never baked into the document.
  */
-function walk(entity, state, depth, partPrefix) {
+function walk(entity, state, depth, partPrefix, complete) {
   if (depth > MAX_DEPTH || state.parts >= MAX_PARTS) return;
   state.parts += 1;
   const headers = mime.parseHeaders(entity.header);
@@ -276,11 +333,17 @@ function walk(entity, state, depth, partPrefix) {
 
   if (type.startsWith("multipart/")) {
     const boundary = contentType.params.get("boundary");
-    const children = splitMultipart(entity.body, boundary);
+    const { parts: children, closed } = splitMultipartState(entity.body, boundary);
     for (let index = 0; index < children.length; index += 1) {
       if (state.parts >= MAX_PARTS) return;
       const part = `${partPrefix}${index + 1}`;
-      walk(splitEntity(children[index]), state, depth + 1, `${part}.`);
+      // Only the last child of an unclosed multipart can be cut off: every other
+      // one was followed by a delimiter. The bytes of a part that *was* delimited
+      // are whole even when the rest of the message is missing — the closing
+      // `--boundary--` is what a cut takes away, and it takes it from the last part
+      // only.
+      const childComplete = index < children.length - 1 || (complete && closed);
+      walk(splitEntity(children[index]), state, depth + 1, `${part}.`, childComplete);
     }
     return;
   }
@@ -288,6 +351,7 @@ function walk(entity, state, depth, partPrefix) {
   const part = partPrefix ? partPrefix.replace(/\.$/, "") : "1";
   const encoding = mime.headerValue(headers, "content-transfer-encoding");
   const filename = filenameFrom(disposition, contentType);
+  const contentId = normalizeContentId(mime.headerValue(headers, "content-id"));
   const isAttachment =
     disposition.value === "attachment" || Boolean(filename) || type === "message/rfc822";
   if (isAttachment) {
@@ -298,8 +362,15 @@ function walk(entity, state, depth, partPrefix) {
       part,
       type,
       encoding: String(encoding ?? "").trim().toLowerCase(),
+      contentId,
+      complete,
     };
     if (state.collectData) entry.data = decoded;
+    // An image part with a name is still an attachment until the HTML is read: the
+    // body decides whether it is an inline picture or a file to download.
+    else if (state.collectInline && contentId && INLINE_IMAGE_TYPES.has(type.toLowerCase())) {
+      entry.data = decoded;
+    }
     state.attachments.push(entry);
     return;
   }
@@ -320,13 +391,76 @@ function walk(entity, state, depth, partPrefix) {
     part,
     type,
     encoding: String(encoding ?? "").trim().toLowerCase(),
+    contentId,
+    complete,
   };
   if (state.collectData) entry.data = decodeTransfer(entity.body, encoding);
+  else if (state.collectInline && contentId && INLINE_IMAGE_TYPES.has(type.toLowerCase())) {
+    entry.data = decodeTransfer(entity.body, encoding);
+  }
   state.attachments.push(entry);
 }
 
 /** The header fields a reply or a forward needs, decoded, or `""`. */
 const REPLY_HEADERS = ["message-id", "in-reply-to", "references", "reply-to", "from", "to", "cc", "subject", "date"];
+
+/** One `<img …>` tag, so a `src` inside it can be found without touching the rest. */
+const IMG_TAG = /<img\b[^>]*>/gi;
+/** A `src="cid:…"` inside such a tag, quoted either way or bare. */
+const CID_SRC = /(?<![\w-])(src\s*=\s*)(?:"cid:([^"]*)"|'cid:([^']*)'|cid:([^\s"'>]+))/gi;
+
+/**
+ * Bake the `cid:` images the HTML references into the document as `data:` URLs.
+ *
+ * A `cid:` reference is not a URL any renderer can resolve on its own: it names a
+ * MIME part. The part is already in hand — the whole message was fetched to read
+ * the body — so the image travels inside the document instead of becoming a card
+ * to download. Nothing here reaches the network: a `data:` URL is the image's own
+ * bytes, and the frame's CSP already allows `data:` and nothing else by default.
+ *
+ * The rules, all of them about not showing a broken picture:
+ * - only `image/png`, `image/jpeg`, `image/gif` and `image/webp` are baked in; an
+ *   SVG or an unknown type stays an attachment the user can save;
+ * - only a part whose bytes are complete is baked in (see `walk`'s `complete`);
+ * - only a part the HTML actually references is baked in and leaves the attachment
+ *   list; one nobody points at is still a file the sender sent.
+ *
+ * @returns `{ html, attachments }` with the inlined parts removed from the list.
+ */
+function inlineCidImages(html, attachments) {
+  const source = String(html ?? "");
+  if (!source) return { html: html ?? null, attachments };
+  const byCid = new Map();
+  for (const entry of attachments) {
+    if (!entry.contentId || entry.complete === false) continue;
+    if (!INLINE_IMAGE_TYPES.has(String(entry.type).toLowerCase())) continue;
+    if (!Buffer.isBuffer(entry.data)) continue;
+    // The first part with an id wins: a message that repeats a Content-ID has one
+    // image as far as the HTML is concerned.
+    if (byCid.has(entry.contentId)) continue;
+    byCid.set(entry.contentId, {
+      entry,
+      url: `data:${String(entry.type).toLowerCase()};base64,${entry.data.toString("base64")}`,
+    });
+  }
+  if (!byCid.size) return { html: source, attachments };
+
+  const used = new Set();
+  const rewritten = source.replace(IMG_TAG, (tag) =>
+    tag.replace(CID_SRC, (whole, lead, doubleQuoted, singleQuoted, bare) => {
+      const found = byCid.get(normalizeContentId(doubleQuoted ?? singleQuoted ?? bare ?? ""));
+      if (!found) return whole;
+      used.add(found.entry);
+      const quote = doubleQuoted !== undefined ? '"' : singleQuoted !== undefined ? "'" : "";
+      return `${lead}${quote}${found.url}${quote}`;
+    }),
+  );
+  if (!used.size) return { html: source, attachments };
+  return {
+    html: rewritten,
+    attachments: attachments.filter((entry) => !used.has(entry)),
+  };
+}
 
 /**
  * One raw message -> `{ text, html, attachments, headers }`.
@@ -343,17 +477,46 @@ const REPLY_HEADERS = ["message-id", "in-reply-to", "references", "reply-to", "f
  *
  * `withData` keeps every attachment's bytes, for the one download click that needs
  * them; without it the list carries names, sizes and part numbers only.
+ *
+ * `inlineImages` is what the reading pane asks for: the `cid:` pictures its HTML
+ * references are decoded, baked into `html` as `data:` URLs and dropped from
+ * `attachments`. A reply or a forward parses the same message without it, because
+ * a quoted original must not carry megabytes of base64 its reader already has.
+ * `truncated` says the download stopped before the end of the message, which is
+ * what makes the last part's bytes untrustworthy.
  */
-function parseMessage(raw, { withData = false } = {}) {
+function parseMessage(raw, { withData = false, inlineImages = false, truncated = false } = {}) {
   const entity = splitEntity(raw);
-  const state = { text: null, html: null, attachments: [], parts: 0, collectData: withData };
-  walk(entity, state, 0, "");
+  const state = {
+    text: null,
+    html: null,
+    attachments: [],
+    parts: 0,
+    collectData: withData,
+    collectInline: inlineImages,
+  };
+  walk(entity, state, 0, "", !truncated);
   const root = mime.parseHeaders(entity.header);
   const headers = {};
   for (const name of REPLY_HEADERS) {
     headers[name] = mime.headerValue(root, name).trim();
   }
-  return { text: state.text, html: state.html, attachments: state.attachments, headers };
+  let attachments = state.attachments;
+  let html = state.html;
+  if (inlineImages) {
+    const inlined = inlineCidImages(html, attachments);
+    html = inlined.html;
+    attachments = inlined.attachments;
+  }
+  // `complete` is a parser fact, not part of what a caller acts on: a part that was
+  // cut short is still listed (it can be downloaded from the mailbox), and no
+  // consumer outside this file has a use for the flag.
+  return {
+    text: state.text,
+    html,
+    attachments: attachments.map(({ complete, ...entry }) => entry),
+    headers,
+  };
 }
 
 /**

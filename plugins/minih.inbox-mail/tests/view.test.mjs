@@ -630,3 +630,27 @@ test("an unread row carries one tag, a read row none, and a conversation one cou
   assert.match(ruleBlock(".mail.is-thread-member"), /margin-left: 18px/);
   assert.match(styleSource, /\.thread-toggle\.is-open \.icon \{\s*transform: rotate\(90deg\);/);
 });
+
+test("an inline image is the only data: URL that reaches the frame, and it is never blocked", () => {
+  // The plugin bakes a mail's own cid: pictures into the body as
+  // `data:image/<raster>;base64,…` (lib/body.js), so the view has to keep exactly
+  // that form and nothing else: a data: SVG or data: HTML is not something the
+  // panel ever wrote.
+  assert.match(sanitizeSource, /const INLINE_IMAGE = \/\^data:image\\\/\(\?:png\|jpeg\|gif\|webp\);base64,\/i;/);
+  assert.match(sanitizeSource, /if \(INLINE_IMAGE\.test\(src\)\) continue;/);
+  // An inline image is checked before the remote rule, so it is never swapped for
+  // the transparent pixel and never counted as a remote image.
+  const inlineAt = sanitizeSource.indexOf("if (INLINE_IMAGE.test(src)) continue;");
+  const remoteAt = sanitizeSource.indexOf("if (isRemoteUrl(src)) {");
+  assert.ok(inlineAt > 0 && remoteAt > inlineAt, "the inline rule comes first");
+  // A cid: the plugin could not bake in, a relative path, or a data: URL of another
+  // type has no source left: no broken image, and no request.
+  assert.match(sanitizeSource, /image\.removeAttribute\("src"\)/);
+  // Both variants of the body keep the inline image: `blockedHtml` only rewrites
+  // remote sources.
+  assert.match(sanitizeSource, /const blockedHtml = doc\.body\.innerHTML;/);
+  assert.match(sanitizeSource, /img\[data-remote-src\]/);
+  // The frame's CSP is what allows it at all, in both variants.
+  assert.match(frameCsp(false), /img-src data:/);
+  assert.match(frameCsp(true), /img-src data:/);
+});
