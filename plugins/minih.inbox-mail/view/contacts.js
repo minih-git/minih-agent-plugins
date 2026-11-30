@@ -20,6 +20,8 @@
  *   the addresses to the composer; "their mail" hands one address to the search box.
  *   Neither invents a new view.
  */
+import { decodeImportText, fileTooLarge } from "./import-text.js";
+
 /**
  * One element. The same shape `view/compose.js` uses, plus the two properties that
  * only exist after insertion (`value`, `checked`): an attribute would set the
@@ -555,12 +557,22 @@ export function createContactsPanel(container, { stringsFor, localeFor, call, on
   /** Read one picked file and hand its text to the plugin: no path ever travels. */
   async function importFile(file) {
     if (!file) return;
+    // The size is known before the bytes are: refusing here is what keeps a 40 MiB
+    // "contacts.csv" from being read into this window and then copied across the bridge.
+    if (fileTooLarge(file)) {
+      state.error = localizeCode("IMPORT_TOO_LARGE") ?? t().failed;
+      render();
+      return;
+    }
     state.busy = true;
     state.error = null;
     render();
     try {
       const format = String(file.name ?? "").toLowerCase().endsWith(".csv") ? "csv" : "vcard";
-      const text = new TextDecoder("utf-8").decode(new Uint8Array(await file.arrayBuffer()));
+      // The exporter decided the encoding, not the file name: a Chinese Outlook or QQ
+      // Mail export is usually GBK, and decoding that as UTF-8 fills every name with
+      // replacement characters.
+      const { text } = decodeImportText(new Uint8Array(await file.arrayBuffer()));
       const result = await call("inbox.contacts.import", { format, text });
       state.notice = t().imported(result.added ?? 0, result.merged ?? 0, result.skipped ?? 0);
       state.busy = false;

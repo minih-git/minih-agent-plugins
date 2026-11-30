@@ -17,6 +17,17 @@
   are not robots (`noreply`, `mailer-daemon`, `notification…`, and the like). A
   refused send records nothing. Receiving mail never adds anyone, and the first-run
   import runs exactly once even when it keeps nobody.
+- **What a failed write does.** Every button that changes the book reports a failed
+  save instead of a silent success, and a failed save puts the book back to what the
+  file still holds. A send is the one exception: a delivered message is not reported
+  as failed because the book could not be updated.
+- **A group is the user's own structure.** Putting a contact in a group promotes it,
+  so the 1,000-entry cap and "clear collected contacts" leave both the member and the
+  group alone; clearing never deletes a group, even one it leaves empty.
+- **Import reads GBK as well as UTF-8.** A CSV from Chinese Outlook, Excel or QQ Mail
+  is decoded as GB18030 when the bytes are not valid UTF-8, so names arrive as names
+  instead of replacement characters. A file over 5 MiB is refused from its size,
+  before it is read.
 - **A Contacts panel**, opened from the top bar: search, list, add, edit, delete
   (with a confirmation card inside the panel), favourite, groups with their members,
   and per-person shortcuts — **Write** opens the composer with their addresses, and

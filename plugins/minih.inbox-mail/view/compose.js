@@ -243,11 +243,16 @@ function createChipField({ label, placeholder, onChange, suggest, texts }) {
     const row = suggestions[index];
     if (!row) return;
     const known = new Set(entries.map((entry) => entry.address.toLowerCase()));
+    // A person's name travels with the chip and into the header, so the recipient sees
+    // "Ann Lee" rather than only the address. It is only safe when this contact's one
+    // chosen address is the person the name belongs to, which is why a second address
+    // of the same contact gets the bare address: the name would be a guess there.
+    const named = row.kind === "contact" && addressesOf(row).length === 1 ? String(row.title ?? "").trim() : "";
     for (const address of addressesOf(row)) {
       if (!isValidAddress(address)) continue;
       if (known.has(address.toLowerCase())) continue;
       known.add(address.toLowerCase());
-      entries.push({ name: "", address });
+      entries.push({ name: named, address });
     }
     input.value = "";
     field.classList.remove("is-invalid");
@@ -807,9 +812,12 @@ export function createComposer(container, { stringsFor, localeFor, onSend, onClo
       const result = await onSend({
         accountId: state.accountId,
         mode: state.mode,
-        to: to.map((entry) => entry.address),
-        cc: ccField.entries.map((entry) => entry.address),
-        bcc: bccField.entries.map((entry) => entry.address),
+        // The name travels with the address, so a chip that says "Ann Lee" also puts
+        // "Ann Lee" in the header. `lib/compose.js` accepts either form for a
+        // recipient and treats an object as the display name plus the address.
+        to: to.map((entry) => ({ name: entry.name, address: entry.address })),
+        cc: ccField.entries.map((entry) => ({ name: entry.name, address: entry.address })),
+        bcc: bccField.entries.map((entry) => ({ name: entry.name, address: entry.address })),
         subject: subjectInput.value,
         text: bodyInput.value,
         attachments: state.attachments.map((file) => ({ name: file.name, type: file.type, data: file.data })),

@@ -3760,3 +3760,30 @@ test("clearing the collected half leaves the contacts the user saved", async () 
     rmSync(host.dataPath, { recursive: true, force: true });
   }
 });
+
+test("a recipient chosen from the address book keeps its name in the header", async () => {
+  const server = serverWithSent();
+  const host = fakeHost({ instances: [oneAccount("owner@qq.com")], servers: { "mailbox#acc_1": server } });
+  const plugin = await loadWith(host);
+  try {
+    await waitForPolls(host);
+    // What the composer sends once a name is on the chip.
+    const result = await panel(plugin, "inbox.send", {
+      accountId: "acc_1",
+      to: [{ name: "Ann Lee", address: "ann@example.com" }],
+      subject: "hello",
+      text: "hi",
+    });
+    assert.equal(result.ok, true);
+    const mime = Buffer.from(host.state.sends[0].mime).toString("utf8");
+    assert.match(mime, /^To: Ann Lee <ann@example\.com>$/m);
+    // The envelope still names addresses only, which is what the server needs.
+    assert.deepEqual(host.state.sends[0].envelope.to, ["ann@example.com"]);
+    // And the book records the address, not the label.
+    const book = await panel(plugin, "inbox.contacts", {});
+    assert.deepEqual(book.book.contacts.map((contact) => contact.emails[0]), ["ann@example.com"]);
+  } finally {
+    await plugin.onUnload();
+    rmSync(host.dataPath, { recursive: true, force: true });
+  }
+});

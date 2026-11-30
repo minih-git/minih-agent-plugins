@@ -59,6 +59,8 @@ const MAX_GROUP_NAME = 64;
  * reported as skipped rather than silently attached to one entry.
  */
 const MAX_EMAILS = 10;
+/** How many results a caller that names no limit gets. */
+const DEFAULT_SEARCH_LIMIT = 20;
 /** How many collected (`auto`) entries are kept; the oldest use is evicted first. */
 const MAX_AUTO = 1000;
 /** How many contacts the whole book may hold, auto and manual together. */
@@ -108,6 +110,21 @@ function clampText(value, limit) {
 function clampNote(value) {
   const text = String(value ?? "").replace(/\r\n?/g, "\n").trim();
   return text.length > MAX_NOTE ? text.slice(0, MAX_NOTE) : text;
+}
+
+/** One coded refusal, so `main.js` can answer the panel with a sentence it knows. */
+function coded(code, message) {
+  return Object.assign(new Error(message), { code });
+}
+
+/**
+ * A write that did not reach the disk.
+ *
+ * It carries its own code so the panel can say "could not be saved" instead of the
+ * generic failure, and the cause stays in the log rather than in the user's face.
+ */
+function saveFailed(error) {
+  return coded("CONTACTS_SAVE_FAILED", `the address book could not be saved: ${error?.message ?? error}`);
 }
 
 function newId(prefix) {
@@ -213,6 +230,15 @@ function createContactsStore(options = {}) {
   let existed = false;
   /** One writer at a time: the document is whole, not a series of edits. */
   let writing = Promise.resolve();
+  /**
+   * The last state that actually reached the disk.
+   *
+   * A write that fails has already changed the in-memory book, and leaving that change
+   * there would make the panel show a contact that is not in the file — the next start
+   * would silently drop it. On a failed save the book goes back to this snapshot, so
+   * "could not be saved" and "nothing changed" are the same statement.
+   */
+  let committed = JSON.stringify(emptyBook());
 
   /**
    * Write the whole file, once the write before it has finished.
@@ -222,19 +248,47 @@ function createContactsStore(options = {}) {
    * of an empty one. The document is serialized inside the queued step, so the last
    * write that runs is the newest state rather than an older snapshot that happened
    * to be queued later.
+   *
+   * A failed write is reported, not swallowed: a save, a delete, a group change or an
+   * import that did not reach the disk would be lost on the next start, and telling
+   * the user it worked would be the one lie this module cannot afford. The queue
+   * itself recovers — the next write runs whatever happened to the previous one —
+   * because `writing` is re-assigned to a settled promise.
    */
   function persist() {
-    writing = writing
-      .then(async () => {
-        await fs.mkdir(path.dirname(file), { recursive: true });
-        const temporary = `${file}.tmp`;
-        await fs.writeFile(temporary, JSON.stringify(book, null, 2), "utf8");
-        await fs.rename(temporary, file);
-      })
-      .catch((error) => {
-        log("warn", `could not write the address book: ${error?.message ?? error}`);
-      });
-    return writing;
+    const step = writing.then(async () => {
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      const temporary = `${file}.tmp`;
+      await fs.writeFile(temporary, JSON.stringify(book, null, 2), "utf8");
+      await fs.rename(temporary, file);
+    });
+    // The queue keeps going either way; only the caller of *this* write learns it
+    // failed. `writing` therefore never stays rejected.
+    writing = step.catch((error) => {
+      log("warn", `could not write the address book: ${error?.message ?? error}`);
+    });
+    return step;
+  }
+
+  /**
+   * Persist, and let a failed write reach the caller.
+   *
+   * Every caller is one user action — a save, a delete, a favourite, a group change,
+   * an import — and none of them may answer "done" for something the disk refused.
+   * `recordSent` is the one exception, and it catches this in
+   * `lib/contacts-service.js` on purpose.
+   */
+  async function save() {
+    const snapshot = committed;
+    try {
+      await persist();
+      committed = JSON.stringify(book);
+    } catch (error) {
+      // Back to the state the file still holds, then report the failure. Parsing the
+      // snapshot cannot lose data: it is a document this module wrote moments ago.
+      book = JSON.parse(snapshot);
+      throw saveFailed(error);
+    }
   }
 
   /**
@@ -258,6 +312,7 @@ function createContactsStore(options = {}) {
     existed = true;
     try {
       book = normalizeBook(JSON.parse(raw));
+      committed = JSON.stringify(book);
     } catch (error) {
       log("warn", `the address book is unreadable, starting empty: ${error?.message ?? error}`);
       await fs.copyFile(file, `${file}.corrupt`).catch(() => undefined);
@@ -328,10 +383,15 @@ function createContactsStore(options = {}) {
   function autoRoom() {
     const autos = book.contacts.filter((contact) => contact.source === "auto");
     if (autos.length <= MAX_AUTO) return;
+    const memberIds = new Set(book.groups.flatMap((group) => group.members));
     const oldestFirst = [...autos].sort((left, right) => left.lastUsedAt - right.lastUsedAt);
-    for (const contact of oldestFirst.slice(0, autos.length - MAX_AUTO)) {
+    for (const contact of oldestFirst) {
+      if (book.contacts.filter((entry) => entry.source === "auto").length <= MAX_AUTO) break;
+      // A contact a group names is one the user put there, so the cap leaves it: being
+      // in a group is the same statement as an edit, and `normalizeMembers` promotes it
+      // when the group is saved. This is the belt to that braces.
+      if (memberIds.has(contact.id)) continue;
       book.contacts = book.contacts.filter((entry) => entry.id !== contact.id);
-      pruneGroups();
     }
   }
 
@@ -384,7 +444,7 @@ function createContactsStore(options = {}) {
     }
     if (!changed) return { changed: false };
     autoRoom();
-    await persist();
+    await save();
     return { changed: true };
   }
 
@@ -431,7 +491,7 @@ function createContactsStore(options = {}) {
         lastUsedAt: now(),
       };
       book.contacts.push(contact);
-      await persist();
+      await save();
       return { created: true, contact: { ...contact, emails: [...contact.emails] }, rejected };
     }
     for (const address of emails) {
@@ -448,7 +508,7 @@ function createContactsStore(options = {}) {
     // A contact the user typed is theirs: it leaves the auto pool the moment it is
     // touched, so neither the cap nor the clear button may take it away.
     known.source = "manual";
-    await persist();
+    await save();
     return { created: false, contact: { ...known, emails: [...known.emails] }, rejected };
   }
 
@@ -466,9 +526,9 @@ function createContactsStore(options = {}) {
     if ("name" in source) contact.name = clampText(source.name, MAX_NAME);
     if ("note" in source) contact.note = clampNote(source.note);
     if ("favorite" in source) contact.favorite = source.favorite === true;
+    const rejected = [];
     if ("emails" in source) {
       const emails = [];
-      const rejected = [];
       for (const value of Array.isArray(source.emails) ? source.emails : []) {
         const address = normalizeAddress(value);
         if (!address) {
@@ -491,13 +551,16 @@ function createContactsStore(options = {}) {
         throw Object.assign(new Error("a contact needs at least one usable address"), { code: "CONTACT_NO_ADDRESS" });
       }
       contact.emails = emails;
-      pruneGroups();
-      await persist();
-      return { contact: { ...contact, emails: [...contact.emails] }, rejected };
     }
+    // Every edit is the user taking ownership — and the panel's form always sends
+    // `emails`, so this line has to sit after that branch rather than in it: an entry
+    // the user renamed would otherwise stay `auto` and be cleared away later.
     contact.source = "manual";
-    await persist();
-    return { contact: { ...contact, emails: [...contact.emails] }, rejected: [] };
+    // A group that named an address this contact no longer holds loses it here, so the
+    // membership list never points at an address the book cannot expand.
+    pruneGroups();
+    await save();
+    return { contact: { ...contact, emails: [...contact.emails] }, rejected };
   }
 
   async function setFavorite(id, value) {
@@ -507,7 +570,7 @@ function createContactsStore(options = {}) {
     // Favouriting is the user saying "keep this one": it leaves the auto pool for
     // the same reason an edit does.
     contact.source = "manual";
-    await persist();
+    await save();
     return { contact: { ...contact, emails: [...contact.emails] } };
   }
 
@@ -516,7 +579,7 @@ function createContactsStore(options = {}) {
     if (!contact) throw Object.assign(new Error("this contact is no longer in the address book"), { code: "CONTACT_NOT_FOUND" });
     book.contacts = book.contacts.filter((entry) => entry.id !== contact.id);
     pruneGroups();
-    await persist();
+    await save();
     return { removed: contact.id };
   }
 
@@ -525,12 +588,13 @@ function createContactsStore(options = {}) {
     const before = book.contacts.length;
     book.contacts = book.contacts.filter((contact) => contact.source !== "auto");
     book.autoImportDone = true;
-    book.groups = book.groups.filter((group) => {
-      group.members = group.members.filter((member) => Boolean(find(member)) || Boolean(normalizeAddress(member)));
-      return group.members.length > 0;
-    });
+    // A group is the user's own structure: clearing collected contacts may leave it
+    // empty, but it is never deleted and its surviving members are never touched. The
+    // only thing that changes is the member that no longer exists, which
+    // `pruneGroups` drops so the list cannot point at a contact that is gone.
+    pruneGroups();
     const removed = before - book.contacts.length;
-    if (removed) await persist();
+    if (removed) await save();
     return { removed };
   }
 
@@ -575,7 +639,7 @@ function createContactsStore(options = {}) {
     }
     book.autoImportDone = true;
     autoRoom();
-    await persist();
+    await save();
     return { imported, skipped, enabled: true };
   }
 
@@ -588,7 +652,7 @@ function createContactsStore(options = {}) {
     }
     const group = { id: newId("g"), name: label, members: normalizeMembers(members) };
     book.groups.push(group);
-    await persist();
+    await save();
     return { group: { ...group, members: [...group.members] } };
   }
 
@@ -601,7 +665,7 @@ function createContactsStore(options = {}) {
       throw Object.assign(new Error("a group with this name already exists"), { code: "GROUP_EXISTS" });
     }
     group.name = label;
-    await persist();
+    await save();
     return { group: { ...group, members: [...group.members] } };
   }
 
@@ -609,7 +673,7 @@ function createContactsStore(options = {}) {
     const group = book.groups.find((entry) => entry.id === String(id ?? ""));
     if (!group) throw Object.assign(new Error("this group is no longer in the address book"), { code: "GROUP_NOT_FOUND" });
     book.groups = book.groups.filter((entry) => entry.id !== group.id);
-    await persist();
+    await save();
     return { removed: group.id };
   }
 
@@ -617,7 +681,7 @@ function createContactsStore(options = {}) {
     const group = book.groups.find((entry) => entry.id === String(id ?? ""));
     if (!group) throw Object.assign(new Error("this group is no longer in the address book"), { code: "GROUP_NOT_FOUND" });
     group.members = normalizeMembers(members);
-    await persist();
+    await save();
     return { group: { ...group, members: [...group.members] } };
   }
 
@@ -634,6 +698,10 @@ function createContactsStore(options = {}) {
       const known = find(member) ?? byAddress(member);
       if (known) {
         if (!out.includes(known.id)) out.push(known.id);
+        // Being put in a group is the user saying "keep this one", exactly like an
+        // edit: the collected entry becomes theirs, so neither the cap nor the clear
+        // button may take it out from under the group.
+        known.source = "manual";
         continue;
       }
       const address = normalizeAddress(member);
@@ -732,7 +800,7 @@ function createContactsStore(options = {}) {
       book.groups.push({ id: newId("g"), name, members: [...members] });
       result.groupsAdded += 1;
     }
-    await persist();
+    await save();
     return result;
   }
 
@@ -742,9 +810,13 @@ function createContactsStore(options = {}) {
    * Matching is "anywhere in the value", case-insensitively, because a person
    * remembers a fragment of an address as often as a first name.
    */
-  function search(query, { limit = 20 } = {}) {
+  function search(query, { limit = DEFAULT_SEARCH_LIMIT } = {}) {
     const needle = String(query ?? "").trim().toLowerCase();
-    const capped = Math.max(1, Math.min(20, Number(limit) || 20));
+    // How many rows a caller wants is the caller's business: the panel lists the book,
+    // the agent tool answers 20 names, the composer asks for 8. A cap here would make
+    // the panel's own search silently incomplete.
+    const wanted = Number(limit);
+    const capped = Number.isFinite(wanted) && wanted > 0 ? Math.floor(wanted) : DEFAULT_SEARCH_LIMIT;
     const groups = book.groups.filter((group) => !needle || group.name.toLowerCase().includes(needle));
     const contacts = book.contacts.filter((contact) => {
       if (!needle) return true;

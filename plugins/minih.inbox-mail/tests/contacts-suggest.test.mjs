@@ -13,6 +13,7 @@ import {
   suggestKeyAction,
 } from "../view/contacts-suggest.js";
 import { strings } from "../view/strings.js";
+import { MAX_IMPORT_BYTES, decodeImportText, fileTooLarge } from "../view/import-text.js";
 
 /**
  * The composer's suggestions, without a document.
@@ -26,6 +27,7 @@ import { strings } from "../view/strings.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const composeSource = readFileSync(join(root, "view/compose.js"), "utf8");
+const contactsSourceForImport = readFileSync(join(root, "view/contacts.js"), "utf8");
 const appSource = readFileSync(join(root, "view/app.js"), "utf8");
 
 const contact = (id, name, emails, extra = {}) => ({
@@ -206,4 +208,78 @@ test("the reader's add-to-contacts button reads its labels from the contacts tab
       assert.ok(table[key], `${locale}: contacts.${key}`);
     }
   }
+});
+
+test("an imported file is decoded as UTF-8, with or without a BOM", () => {
+  const csv = "Name,E-mail Address\r\n李雷,li@example.com\r\n";
+  const plain = decodeImportText(new TextEncoder().encode(csv));
+  assert.equal(plain.encoding, "utf-8");
+  assert.equal(plain.text, csv);
+  // Excel and Outlook write a BOM; it must not survive as a character in the first
+  // header, or the column it names is never recognised.
+  const bytes = new Uint8Array(new TextEncoder().encode(csv));
+  const withBom = new Uint8Array(bytes.length + 3);
+  withBom.set([0xef, 0xbb, 0xbf]);
+  withBom.set(bytes, 3);
+  const decoded = decodeImportText(withBom);
+  assert.equal(decoded.encoding, "utf-8");
+  assert.equal(decoded.text, csv);
+  assert.equal(decoded.text.startsWith("\uFEFF"), false, "the BOM is consumed, not kept");
+});
+
+test("a GBK export is decoded as GB18030 instead of arriving as replacement characters", () => {
+  // What a Chinese Outlook/Excel/QQ Mail CSV actually contains. The bytes of 李雷 in
+  // GBK are not valid UTF-8, which is exactly what makes the fallback fire.
+  const gbk = Uint8Array.from([
+    0x4e, 0x61, 0x6d, 0x65, 0x2c, 0x45, 0x2d, 0x6d, 0x61, 0x69, 0x6c, 0x20, 0x41, 0x64, 0x64, 0x72, 0x65, 0x73, 0x73, 0x0d, 0x0a,
+    0xc0, 0xee, 0xc0, 0xd7, 0x2c, 0x6c, 0x69, 0x40, 0x65, 0x78, 0x61, 0x6d, 0x70, 0x6c, 0x65, 0x2e, 0x63, 0x6f, 0x6d, 0x0d, 0x0a,
+  ]);
+  const decoded = decodeImportText(gbk);
+  assert.equal(decoded.encoding, "gb18030");
+  assert.match(decoded.text, /^Name,E-mail Address/);
+  assert.match(decoded.text, /李雷,li@example\.com/);
+  assert.equal(decoded.text.includes("\uFFFD"), false, "no replacement character reaches the book");
+});
+
+test("a file over 5 MiB is refused from its size, before its bytes are read", () => {
+  assert.equal(MAX_IMPORT_BYTES, 5 * 1024 * 1024);
+  assert.equal(fileTooLarge({ size: MAX_IMPORT_BYTES }), false, "exactly at the limit is allowed");
+  assert.equal(fileTooLarge({ size: MAX_IMPORT_BYTES + 1 }), true);
+  assert.equal(fileTooLarge({ size: 40 * 1024 * 1024 }), true);
+  assert.equal(fileTooLarge({}), false, "a file that reports no size is left to the plugin");
+  // The panel checks it before reading: the read is what the check exists to prevent.
+  assert.match(contactsSourceForImport, /if \(fileTooLarge\(file\)\)/);
+  assert.ok(
+    contactsSourceForImport.indexOf("fileTooLarge(file)") <
+      contactsSourceForImport.indexOf("await file.arrayBuffer()"),
+    "the size is checked before the bytes are read",
+  );
+});
+
+test("the chip's name also reaches the message header", () => {
+  // A chip that reads "Ann Lee" has to put that name in the header too, or the
+  // recipient sees a bare address for a person the user had opened the book to pick.
+  assert.match(composeSource, /to: to\.map\(\(entry\) => \(\{ name: entry\.name, address: entry\.address \}\)\)/);
+  assert.match(composeSource, /cc: ccField\.entries\.map\(\(entry\) => \(\{ name: entry\.name, address: entry\.address \}\)\)/);
+  assert.match(composeSource, /bcc: bccField\.entries\.map\(\(entry\) => \(\{ name: entry\.name, address: entry\.address \}\)\)/);
+});
+
+test("choosing a contact carries the name into the chip, and a group carries only addresses", () => {
+  // A name the sender recognises is the point of an address book; it is only safe when
+  // the chosen entry is one person's one address.
+  assert.match(composeSource, /const named = row\.kind === "contact" && addressesOf\(row\)\.length === 1 \? String\(row\.title \?\? ""\)\.trim\(\) : "";/);
+  assert.match(composeSource, /entries\.push\(\{ name: named, address \}\);/);
+});
+
+test("the group row in the composer counts addresses, and the panel counts people", () => {
+  // The recipient limit is measured in addresses, so the composer says addresses; the
+  // book itself lists people, so its own panel keeps "N 人".
+  for (const locale of ["en", "zh-CN"]) {
+    const label = strings(locale).contacts.suggestGroup(3);
+    assert.match(label, /3/, `${locale}: the number is shown`);
+    assert.equal(/person|人/.test(label), false, `${locale}: the composer's group row is not a headcount`);
+  }
+  const panelSource = readFileSync(join(root, "view/contacts.js"), "utf8");
+  assert.match(panelSource, /text: `\$\{people\} \$\{text\.people\}`/);
+  assert.match(panelSource, /people: \(full\.members \?\? \[\]\)\.length/);
 });

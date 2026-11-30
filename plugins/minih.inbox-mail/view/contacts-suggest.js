@@ -95,8 +95,8 @@ export function buildSuggestions(answer, { query = "", entries = [], limit = SUG
       kind: "group",
       id: String(group.id ?? name),
       title: name,
-      // A group's own line says how many people it adds, which is the number the
-      // 50-recipient limit is about.
+      // How many addresses choosing this group adds — the number the 50-recipient
+      // limit is measured in, and the one the composer's own sentence would name.
       count: addresses.length,
       emails: [],
       addresses,

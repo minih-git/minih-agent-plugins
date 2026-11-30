@@ -227,3 +227,69 @@ test("the suggestion the composer gets is ranked and carries a group's addresses
   assert.equal(all.groups.length, 1);
   assert.equal(service.suggest("zzz", 8).groups.length, 0);
 });
+
+test("a delivered send never fails because the book could not be written", async () => {
+  const store = contactsLib.createContactsStore({ file: "/dev/null/x/contacts.json", log: () => {} });
+  await store.load();
+  const service = createContactsService({ store, root: mailboxOf([]), host: fakeHost(), log: () => {} });
+  // The send already happened; a book that cannot be saved is a warning, not a refusal.
+  assert.deepEqual(await service.recordSent(["ann@example.com"]), { changed: false });
+  // Everything the user asked for by hand does report it.
+  await assert.rejects(() => service.save({ name: "Ann", emails: ["ann@example.com"] }), (error) => {
+    assert.equal(error.code, "CONTACTS_SAVE_FAILED");
+    return true;
+  });
+});
+
+test("the first import needs one mailbox read, and tolerance for one that cannot sign in", async () => {
+  const dir = freshDir();
+  const store = storeAt(dir);
+  await store.load();
+  const service = createContactsService({ store, root: {}, host: fakeHost(), log: () => {} });
+  const root = {
+    accounts: {
+      acc_1: { cursor: { uidValidity: 7, uid: 3 }, messages: [envelope("ann@example.com", "Ann", 1), envelope("ann@example.com", "Ann", 2)] },
+      // This account cannot sign in: it has an error and no cursor, and it must not
+      // hold the one automatic import back for ever.
+      acc_2: { cursor: null, messages: [], lastError: "AUTH_FAILED: the server refused the password" },
+    },
+  };
+  const withMail = createContactsService({ store, root, host: fakeHost(), log: () => {} });
+  assert.equal(withMail.readyForFirstImport(), true, "one read mailbox plus one failed mailbox is enough");
+
+  // The failed account without an error is still a mailbox in progress.
+  const pending = createContactsService({
+    store,
+    root: { accounts: { ...root.accounts, acc_2: { cursor: null, messages: [], lastError: null } } },
+    host: fakeHost(),
+    log: () => {},
+  });
+  assert.equal(pending.readyForFirstImport(), false, "a mailbox still connecting is waited for");
+  assert.equal(service.readyForFirstImport(), false, "no mailbox at all is not a read");
+});
+
+test("the first import still waits until a read mailbox has stored something", async () => {
+  const dir = freshDir();
+  const store = storeAt(dir);
+  await store.load();
+  const empty = createContactsService({
+    store,
+    root: { accounts: { acc_1: { cursor: { uidValidity: 7, uid: 9 }, messages: [] } } },
+    host: fakeHost(),
+    log: () => {},
+  });
+  assert.equal(empty.readyForFirstImport(), false, "an empty mailbox has nobody to import yet");
+});
+
+test("the panel's own search is not paged, while the agent's answer is", async () => {
+  const dir = freshDir();
+  const store = storeAt(dir);
+  await store.load();
+  for (let index = 0; index < 50; index += 1) {
+    await store.upsert({ emails: [`user${index}@corp.example`] });
+  }
+  const service = createContactsService({ store, root: mailboxOf([]), host: fakeHost(), log: () => {} });
+  assert.equal(service.snapshot("corp").results.contacts.length, 50, "the panel finds every match");
+  assert.equal(service.find("corp", 20).contacts.length, 20, "the tool still answers 20");
+  assert.equal(service.suggest("corp", 8).contacts.length, 8, "the composer still asks for 8");
+});

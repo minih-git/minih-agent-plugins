@@ -23,6 +23,13 @@
 
 const contactsImport = require("./contacts-import");
 
+/**
+ * How many matches the panel's own search may answer.
+ *
+ * More than the whole book can hold, so it is not a page: the panel's list is the
+ * book, and a search that returned fewer rows than the list holds would hide people.
+ */
+const PANEL_SEARCH_LIMIT = 5000;
 /** What an exported file is called before the user renames it. */
 const EXPORT_NAME = "contacts.vcf";
 
@@ -87,23 +94,27 @@ function createContactsService({ store, root, host, log = () => {} }) {
   }
 
   /**
-   * Whether the stored mailbox has been read, with mail in it.
+   * Whether the stored mailbox has been read far enough to import from.
    *
-   * Two conditions, and both matter. The first poll must have finished — `cursor`
+   * Two conditions. At least one mailbox must have finished its first poll — `cursor`
    * (IMAP) or `pop3.baselined` (POP3), the same fact the panel's own tests wait for —
-   * because a poll that is still downloading its envelopes would hand over whichever
-   * senders arrived first. And there must be something stored, because the first poll
-   * writes its cursor before its envelopes: a snapshot in between would import nobody
-   * and then record that the one chance had been used.
+   * because a poll still downloading its envelopes would hand over whichever senders
+   * arrived first, and the one chance would be spent on a partial book. Every other
+   * mailbox must either be polled too, or have failed with `lastError`: an account that
+   * cannot sign in would otherwise hold the import back for ever.
    *
-   * An empty mailbox is therefore not "imported": there is nothing to import, and the
-   * import runs when the first mail arrives — still exactly once, on the same file.
+   * And there must be something stored, because a poll writes its cursor before its
+   * envelopes: a snapshot in between would import nobody and then record that the one
+   * chance had been used. An empty mailbox is therefore not "imported" — there is
+   * nothing to import, and it runs when the first mail arrives, still exactly once.
    */
   function readyForFirstImport() {
     const states = Object.values(root?.accounts ?? {});
     if (!states.length) return false;
-    const polled = states.every((state) => Boolean(state?.cursor) || state?.pop3?.baselined === true);
-    return polled && storedEnvelopeCount() > 0;
+    const polled = (state) => Boolean(state?.cursor) || state?.pop3?.baselined === true;
+    if (!states.some(polled)) return false;
+    if (!states.every((state) => polled(state) || Boolean(state?.lastError))) return false;
+    return storedEnvelopeCount() > 0;
   }
 
   /** How many envelopes are stored right now, across every account. */
@@ -119,10 +130,13 @@ function createContactsService({ store, root, host, log = () => {} }) {
   function snapshot(query = "") {
     const book = store.view();
     const needle = String(query ?? "").trim();
+    // The panel lists the book, so its search has no page of its own: it asks for the
+    // whole book's worth and lets the list scroll. A page here would mean a contact the
+    // user can see in the list and cannot find by typing part of its name.
     return {
       book,
       query: needle,
-      results: needle ? store.search(needle, { limit: 200 }) : null,
+      results: needle ? store.search(needle, { limit: PANEL_SEARCH_LIMIT }) : null,
     };
   }
 

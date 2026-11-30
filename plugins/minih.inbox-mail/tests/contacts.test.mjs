@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -101,20 +101,24 @@ test("an edited or favourited collected contact leaves the disposable half", asy
   assert.equal(store.view().stats.total, 2);
 });
 
-test("clearing the collected half removes exactly the auto entries and their group lines", async () => {
+test("clearing the collected half takes the loose entries and keeps the book's groups whole", async () => {
   const dir = freshDir();
   const store = storeAt(dir);
   await store.load();
-  await store.recordSent(["ann@example.com", "bob@example.com"]);
+  await store.recordSent(["ann@example.com", "bob@example.com", "loose@example.com"]);
   const kevin = await store.upsert({ name: "Kevin", emails: ["kevin@example.com"] });
+  // Ann is named by the group, so she is the user's now; Bob and the loose one are not.
   const group = await store.addGroup("Team", [store.byAddress("ann@example.com").id, kevin.contact.id]);
   const result = await store.clearAuto();
-  assert.equal(result.removed, 2);
-  assert.equal(store.view().contacts.length, 1);
-  // The group survives with the manual member, and the collected one is gone.
+  assert.equal(result.removed, 2, "the two nobody claimed are gone");
+  assert.deepEqual(
+    store.view().contacts.map((contact) => contact.emails[0]).sort(),
+    ["ann@example.com", "kevin@example.com"],
+  );
+  // The group survives, whole: a member the user put there is not removed by a clear.
   const kept = store.view().groups.find((entry) => entry.id === group.group.id);
-  assert.deepEqual(kept.members, [kevin.contact.id]);
-  assert.deepEqual(store.addressesOfGroup(group.group.id), ["kevin@example.com"]);
+  assert.deepEqual(kept.members, [store.byAddress("ann@example.com").id, kevin.contact.id]);
+  assert.deepEqual(store.addressesOfGroup(group.group.id), ["ann@example.com", "kevin@example.com"]);
 });
 
 test("a group expands to its members' addresses, de-duplicated and in order", async () => {
@@ -393,4 +397,144 @@ test("the panel's view carries copies, so no caller edits the store by accident"
   view.contacts[0].emails.push("other@example.com");
   assert.equal(store.view().contacts[0].name, "Ann");
   assert.deepEqual(store.view().contacts[0].emails, ["ann@example.com"]);
+});
+
+test("an edit through the panel's own form turns a collected contact into the user's", async () => {
+  // The panel's form always sends `emails`, which is why the promotion has to happen
+  // after that branch: with it inside, a rename stayed `auto` and the clear button
+  // took the person away.
+  const dir = freshDir();
+  const store = storeAt(dir);
+  await store.load();
+  await store.recordSent(["alice@example.com"]);
+  const id = store.view().contacts[0].id;
+  const saved = await store.update(id, {
+    name: "Alice (手填)",
+    note: "来自于一场会议",
+    emails: ["alice@example.com"],
+    favorite: false,
+  });
+  assert.equal(saved.contact.source, "manual");
+  assert.equal(store.view().contacts[0].source, "manual", "the stored entry, not just the answer");
+  assert.equal((await store.clearAuto()).removed, 0, "the clear button leaves it alone");
+  assert.deepEqual(store.view().contacts.map((contact) => contact.name), ["Alice (手填)"]);
+});
+
+test("a contact a group names is the user's, whatever the group edit looked like", async () => {
+  const dir = freshDir();
+  const store = storeAt(dir);
+  await store.load();
+  await store.recordSent(["bob@example.com", "cara@example.com"]);
+  const bob = store.byAddress("bob@example.com");
+  const group = await store.addGroup("项目组", ["bob@example.com"]);
+  assert.equal(store.find(bob.id).source, "manual", "adding a member promotes it");
+  // Editing the membership to keep only something else must not demote anybody.
+  await store.setGroupMembers(group.group.id, ["cara@example.com"]);
+  assert.equal(store.find(bob.id).source, "manual");
+  assert.equal(store.byAddress("cara@example.com").source, "manual");
+  const cleared = await store.clearAuto();
+  assert.equal(cleared.removed, 0, "both were put in a group by the user");
+  assert.equal(store.view().groups.length, 1, "the group is never deleted by a clear");
+});
+
+test("clearing collected contacts never deletes a group, even an empty one", async () => {
+  const dir = freshDir();
+  const store = storeAt(dir);
+  await store.load();
+  await store.recordSent(["solo@example.com"]);
+  const group = await store.addGroup("空组", []);
+  await store.clearAuto();
+  assert.equal(store.view().groups.length, 1);
+  assert.deepEqual(store.view().groups[0].id, group.group.id);
+  assert.deepEqual(store.view().groups[0].members, []);
+});
+
+test("the cap evicts collected entries but never one a group holds", async () => {
+  const dir = freshDir();
+  let clock = 0;
+  const store = storeAt(dir, { now: () => clock });
+  await store.load();
+  // The very oldest stamp of all, and inside a group.
+  clock = 1;
+  await store.recordSent(["kept@example.com"]);
+  await store.addGroup("Team", ["kept@example.com"]);
+  // Everything else is collected and becomes evictable in the order it was written.
+  for (let index = 0; index < contacts.MAX_AUTO + 5; index += 1) {
+    clock += 1;
+    await store.recordSent([`p${index}@example.com`]);
+  }
+  const auto = store.view().contacts.filter((contact) => contact.source === "auto");
+  assert.ok(auto.length <= contacts.MAX_AUTO, "the collected pool is bounded");
+  assert.ok(store.byAddress("kept@example.com"), "a group's member survives the cap");
+  assert.equal(store.view().groups.length, 1);
+});
+
+test("a write that cannot reach the disk is an error, and it leaves the book as it was", async () => {
+  // `/dev/null/x` is a path no process can create a directory at on any POSIX system.
+  const store = createContactsStore({ file: "/dev/null/x/contacts.json", log: () => {} });
+  await store.load();
+  await assert.rejects(() => store.upsert({ name: "Ann", emails: ["ann@example.com"] }), (error) => {
+    assert.equal(error.code, "CONTACTS_SAVE_FAILED");
+    return true;
+  });
+  assert.deepEqual(store.view().contacts, [], "nothing changed in memory either");
+  assert.equal(store.view().stats.total, 0);
+
+  // And the queue itself recovers: a second save on a working path still works.
+  const dir = freshDir();
+  const ok = storeAt(dir);
+  await ok.load();
+  await ok.upsert({ name: "Ann", emails: ["ann@example.com"] });
+  assert.equal(JSON.parse(readFileSync(join(dir, "contacts.json"), "utf8")).contacts.length, 1);
+});
+
+test("every panel write reports a failed save: save, delete, favourite, group, clear, import", async () => {
+  const dir = freshDir();
+  const store = storeAt(dir);
+  await store.load();
+  await store.upsert({ name: "Ann", emails: ["ann@example.com"] });
+  const id = store.view().contacts[0].id;
+  const group = await store.addGroup("Existing", [id]);
+  // One collected entry, so the clear button has something to remove — and therefore
+  // something to fail at writing.
+  await store.recordSent(["auto@example.com"]);
+  // A read-only directory is what a full or locked data folder looks like to a writer:
+  // the temporary file cannot be created, so the rename never happens.
+  chmodSync(dir, 0o500);
+  try {
+    for (const [label, work] of [
+      ["save (new)", () => store.upsert({ name: "Bob", emails: ["bob@example.com"] })],
+      ["save (edit)", () => store.update(id, { name: "Ann Lee", emails: ["ann@example.com"] })],
+      ["favourite", () => store.setFavorite(id, true)],
+      ["remove", () => store.remove(id)],
+      ["group", () => store.addGroup("Team", [])],
+      ["group members", () => store.setGroupMembers(group.group.id, [])],
+      ["clear", () => store.clearAuto()],
+      ["import", () => store.merge({ contacts: [{ name: "Ivy", emails: ["ivy@example.com"], categories: [] }] })],
+    ]) {
+      await assert.rejects(work, (error) => error.code === "CONTACTS_SAVE_FAILED", label);
+    }
+  } finally {
+    chmodSync(dir, 0o700);
+  }
+  // Nothing leaked into memory, and the file is still the one that was written.
+  const onDisk = JSON.parse(readFileSync(join(dir, "contacts.json"), "utf8"));
+  assert.deepEqual(onDisk.contacts.map((contact) => contact.name).sort(), ["", "Ann"]);
+  assert.equal(store.view().contacts.length, 2);
+});
+
+test("a search answers as many rows as its caller asked for", async () => {
+  const dir = freshDir();
+  const store = storeAt(dir);
+  await store.load();
+  for (let index = 0; index < 50; index += 1) {
+    await store.upsert({ emails: [`user${index}@corp.example`] });
+  }
+  assert.equal(store.search("corp", { limit: 500 }).contacts.length, 50, "the panel's own search is not paged");
+  assert.equal(store.search("corp", { limit: 20 }).contacts.length, 20, "the agent tool still caps at 20");
+  assert.equal(store.search("corp", { limit: 8 }).contacts.length, 8, "the composer asks for 8");
+  assert.equal(store.search("corp").contacts.length, 20, "a caller that names no limit gets the default");
+  // The groups answer at the same width as the contacts.
+  await store.addGroup("corp-team", []);
+  assert.equal(store.search("corp", { limit: 500 }).groups.length, 1);
 });

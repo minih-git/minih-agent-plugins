@@ -449,9 +449,10 @@ book answers "who do I write to", and the two ways in that are not your own clic
 both about mail you sent.
 
 **The limits.** Collected contacts are capped at 1,000; when the book is full the entry
-you wrote to longest ago goes first. Anything you edit, add by hand or favourite is
-promoted to yours and is never evicted and never cleared. The whole book is capped at
-5,000. Names are cut at 120 characters, notes at 500, one contact holds at most 10
+you wrote to longest ago goes first. Anything you edit, add by hand, favourite or put in
+a group is promoted to yours and is never evicted and never cleared — and a group is
+never deleted by the clear button, even when the clear leaves it empty. The whole book is
+capped at 5,000. Names are cut at 120 characters, notes at 500, one contact holds at most 10
 addresses, and addresses are lower-cased so one person is one entry.
 
 **In the composer.** The To, Cc and Bcc fields suggest as you type — matching a name,
@@ -464,6 +465,13 @@ the highlighted row, <kbd>Esc</kbd> closes the list. With nothing highlighted,
 fills several chips at once. Expanding a group respects the same 50-recipient limit a
 send has always had.
 
+**When the disk refuses.** Every button that changes the book — save, delete, favourite,
+a group, an import, the clear — reports a failed write instead of a cheerful "done", and
+a failed write puts the book back to what the file still holds, so nothing is shown that
+would be gone on the next start. The one exception is a send: a message that went out is
+not reported as failed because the book could not be updated, and the next send records
+again.
+
 **In the panel.** Search, add, edit, delete (it asks first), favourite, and two
 shortcuts per person: **Write** opens the composer with their addresses, **Their mail**
 puts one of their addresses into the panel's own sender search. A group can be created,
@@ -474,13 +482,17 @@ and only that half — it asks first, and it never touches a contact you saved y
 **Import and export.** Import reads a vCard (`.vcf`, 3.0 or 4.0 — folded lines,
 quoted-printable with its charset, several `EMAIL` lines, `NOTE`, and `CATEGORIES` as
 groups) or a CSV (Gmail's `E-mail 1 - Value` columns, Outlook's `E-mail Address`,
-quoted fields, a UTF-8 BOM, and a semicolon delimiter). It reads at most 5 MiB and 5,000
-entries, merges by address so importing the same file twice adds nothing, fills in a
-name only where the book has none, and reports how many were added, merged and skipped
-with the reason. Export writes one vCard 4.0 file — a person's groups travel as
-`CATEGORIES` — to exactly the path the app's save dialog returns. Neither one adds a
-permission: the import is text the panel already read from the file you picked, and the
-export goes through `fs.write`, which this plugin has always declared.
+quoted fields, a UTF-8 BOM, and a semicolon delimiter). A file is refused from its size
+before a byte of it is read: over 5 MiB is a message, not a frozen panel. The encoding
+is decided from the bytes, not the file name — strict UTF-8 first, then GB18030 for the
+GBK that Chinese Outlook, Excel and QQ Mail exports actually write, so names arrive as
+names instead of replacement characters. It reads at most 5,000 entries, merges by
+address so importing the same file twice adds nothing, fills in a name only where the
+book has none, and reports how many were added, merged and skipped with the reason.
+Export writes one vCard 4.0 file — a person's groups travel as `CATEGORIES` — to
+exactly the path the app's save dialog returns. Neither one adds a permission: the
+import is text the panel already read from the file you picked, and the export goes
+through `fs.write`, which this plugin has always declared.
 
 ## What it reads, and what it keeps
 
