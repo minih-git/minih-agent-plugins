@@ -46,7 +46,7 @@ in this repository.
 | `minih.cache-keepwarm` (`Cache keep-warm`) | 0.1.0 | minih-git | MIT | this repository |
 | `minih.inbox-mail` (`Mail Assistant`) | 0.10.0 | minih-git | MIT | this repository |
 | `minih.session-titles` (`Session Titles`) | 0.1.0 | minih-git | MIT | this repository |
-| `minih.super-agent` (`Super Agent`) | 0.1.0 | minih-git | MIT | this repository |
+| `minih.super-agent` (`Super Agent`) | 0.2.0 | minih-git | MIT | this repository |
 | `pi.file-manager` (`File Manager`) | 0.9.0 | Tioit-Wang | not declared by the author | not published by the author |
 
 `minih.personal-knowledge` 0.5.0 adds the conversation archive (ADR 0002 in

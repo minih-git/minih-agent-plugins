@@ -27,10 +27,10 @@ const localized = (value) =>
   Boolean(value && typeof value === "object" && value.en && value["zh-CN"]);
 const CONTRIB_ID = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
 
-test("the plugin is published as minih.super-agent 0.1.0, versioned with its package", () => {
+test("the plugin is published as minih.super-agent 0.2.0, versioned with its package", () => {
   assert.equal(manifest.schemaVersion, 1);
   assert.equal(manifest.id, "minih.super-agent");
-  assert.equal(manifest.version, "0.1.0");
+  assert.equal(manifest.version, "0.2.0");
   assert.equal(manifest.version, pkg.version);
   assert.equal(manifest.name, "Super Agent");
   assert.equal(manifest.author, "minih-git");
@@ -42,10 +42,11 @@ test("the plugin is published as minih.super-agent 0.1.0, versioned with its pac
 });
 
 test("it declares the one host version whose task API it uses", () => {
-  // `pi.tasks.roster/list/create/send/stop`, `contributes.views[].placement` and a
-  // widget-shaped panel are all published by 1.12.1: nothing here needs a slice of
-  // the host that is still unmerged.
-  assert.equal(manifest.engines.minihAgent, ">=1.12.1");
+  // `pi.ui.openSession` / `openView` from a page, `tasks.archive`, the richer
+  // `PluginTaskSummary` and a `tasks:changed` event for every readable task are
+  // all published by 1.13.0; nothing here needs a slice of the host that is
+  // still unmerged.
+  assert.equal(manifest.engines.minihAgent, ">=1.13.0");
 });
 
 test("it asks for exactly the capabilities it uses", () => {
@@ -73,6 +74,10 @@ test("the task ceiling it may request stops at accept-edits", () => {
   // would tell the person this plugin can remove their approval step.
   assert.notEqual(manifest.tasks.manage.maxPermission, "auto");
   assert.equal("tasks" in manifest, true);
+  // The two quotas 1.13.0 lets a manifest raise, at their ceiling: the board is
+  // meant to watch many employees at once, and fifty open tasks is the host's cap.
+  assert.equal(manifest.tasks.manage.maxOpenTasks, 50);
+  assert.equal(manifest.tasks.manage.maxCreatesPerHour, 100);
 });
 
 test("the two views and the orb are declared, and every file they name exists", () => {
