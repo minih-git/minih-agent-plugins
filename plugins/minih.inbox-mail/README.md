@@ -181,7 +181,9 @@ A few properties are deliberate:
   and offers **Clear body cache** (it asks first). Below 1100 px the column
   collapses to a rail of dots and the panel's own button hides it entirely.
 - **List (middle)** — a search box (press <kbd>/</kbd>, <kbd>Esc</kbd> clears it)
-  over sender, subject, preview and account; four filters — **All**, **Unread**,
+  that searches the entire IMAP inbox on the server (headers and text), with
+  results loaded 50 at a time. POP3 can only search loaded envelopes by sender,
+  subject, preview and account; four filters — **All**, **Unread**,
   **Starred**, **Important**; and mail grouped under **Today / Yesterday / This
   week / Earlier**. Each row shows a colored initials avatar (one colour per
   sender address, in both themes), the sender, a short time (a clock time today, a
@@ -190,9 +192,14 @@ A few properties are deliberate:
   row that is unread says so with one small **Unread** / **未读** tag beside the
   sender; a read row carries none, so that tag is the one thing to scan the list
   for. Hovering a row — or reaching it from the keyboard — reveals its quick
-  actions: read/unread, star, delete. With one mailbox selected, **Load older
-  mail** at the bottom walks further back (50 at a time, up to the 200-message list
-  limit).
+  actions: read/unread, star, delete. Scrolling near the bottom or pressing
+  **Load older mail** fetches 50 more envelopes per selected mailbox, without a
+  history limit. An empty cache starts with the latest 50; existing cached
+  envelopes remain available. Later checks repair missing envelopes in bounded
+  batches and remove mail no longer in the inbox. IMAP checks also refresh read
+  and starred flags. History pages and search results live in memory; only the
+  newest 200 browsing envelopes are persisted. Searching does not change the
+  history cursor.
 - **One row per conversation** — a message that answers another one is folded
   under it instead of arriving as another `Re:` line. The row shows the newest
   message's sender, subject and time, a count of how many messages it holds, and a
@@ -200,7 +207,8 @@ A few properties are deliberate:
   headers — `Message-ID`, `In-Reply-To`, `References` — and only where a mailbox
   sends none does the subject decide, with `Re:`, `Fw:`, `回复:`, `转发:` and their
   variants stripped, stacked prefixes included. A conversation never crosses a
-  mailbox, two conversations that carry different id chains never merge even when
+  mailbox, independent original messages with the same subject stay separate,
+  and two conversations that carry different id chains never merge even when
   the subject is the same, and a message that stands alone is drawn exactly as it
   was before (no fold control, no count). A folded conversation reads as unread
   while any message in it is, so folding a reply cannot hide it; opening a message,
@@ -321,8 +329,8 @@ Opening a message in the panel still marks it read; asking the agent to read it 
 not. The two tools that send are `high` risk on purpose — the host puts a card in
 front of every call.
 
-**Where the search actually runs.** The plugin's own envelope store holds the newest
-200 messages per account, which is what the panel shows. A call that names a date
+**Where the agent search actually runs.** The plugin's own envelope store holds
+the browsing pages loaded in this run, with up to 200 envelopes restored from disk. A call that names a date
 range, or whose local matches are fewer than the page it asked for, also asks an IMAP
 server with one bounded `UID SEARCH` (`FROM`, `SUBJECT`, `SINCE`, `BEFORE`, `UNSEEN`,
 `FLAGGED`) and fetches at most the newest 50 envelopes. That is what makes "last
@@ -372,7 +380,7 @@ name — not the body, which is not fetched.
 
 The lists apply to every account. If you would rather not be told about mail you
 have already read elsewhere, turn on **Only report unread mail**: the IMAP check
-then asks the server for unseen messages only. It does not apply to a POP3
+still collects read mail for the Inbox panel, but suppresses reports about it. It does not apply to a POP3
 account, because POP3 reports no read state at all.
 
 ## How a POP3 mailbox is watched
@@ -383,8 +391,9 @@ account is polled instead of connected:
 - Every five minutes — never sooner than the `LOGIN-DELAY` the server advertises —
   the plugin opens **one short session**: `CAPA` (to read that delay), `STAT`,
   `UIDL`, `TOP n 0` for the header block of each message it has not seen, `QUIT`.
-- The first session only records the UIDLs already in the mailbox. Nothing is
-  announced for mail that was there before you added the account.
+- The first session records the UIDLs already in the mailbox and loads the latest
+  50 envelopes without announcing old mail. Later checks reconcile the loaded
+  range with the current maildrop.
 - What it remembers is the **UIDL**, the only name a POP3 server promises to keep
   (at most 500 of them). The message number is looked up again in every session,
   because it changes as soon as anything is deleted.
@@ -468,7 +477,7 @@ providers, TLS/STARTTLS failures or proxy errors.
 
 Every account is **polled**, never connected: once every three minutes the plugin
 opens one short session per account — connect, select the inbox, look for new
-headers, log out — and closes it again before moving on. That is also true for an
+headers, reconcile the latest page and loaded history, log out — and closes it again before moving on. That is also true for an
 IMAP server that offers `IDLE`, because the app allows one plugin eight TCP
 connections while this one now has no account ceiling: a socket per mailbox would
 not fit. Sessions are staggered (account *n* starts 1.5 s after account *n − 1*) and
@@ -502,8 +511,7 @@ mailbox-wide `EXPUNGE` — the command that would also remove messages other cli
 flagged for deletion.
 
 **Mark all as read** applies to the selected account, or all accounts when
-**All inboxes** is selected. Search, filters and the 200-envelope display limit do
-not narrow it. IMAP searches the entire inbox for unseen UIDs, then adds `\Seen`
+**All inboxes** is selected. Search, filters and the loaded browsing pages do not narrow it. IMAP searches the entire inbox for unseen UIDs, then adds `\Seen`
 in batches of at most 100; other flags are preserved, bodies are not fetched, and
 mail arriving after the search is not included. POP3 marks only the messages
 already collected on this computer, without a server change. The button is locked

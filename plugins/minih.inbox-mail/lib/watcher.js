@@ -168,6 +168,7 @@ function createWatcher(deps) {
     // it, every envelope kept from before may now point at a different message, so
     // they leave the list before anything can act on them.
     if (previous && previous.uidValidity !== box.uidValidity) {
+      delete state.search;
       const dropped = store.purgeStaleEnvelopes(state, box.uidValidity);
       if (dropped) {
         deps.log("info", `UIDVALIDITY changed: dropped ${dropped} envelope(s) from the old one`);
@@ -183,7 +184,7 @@ function createWatcher(deps) {
    * `notifyNow` is false for "load older": walking back through a mailbox the
    * user already has must not turn yesterday's mail into today's notifications.
    */
-  async function handleItems(items, settings, uidValidity, { notifyNow = true } = {}) {
+  async function handleItems(items, settings, uidValidity, { notifyNow = true, target = state } = {}) {
     for (const item of items) {
       const {
         message,
@@ -200,8 +201,8 @@ function createWatcher(deps) {
       const verdict = rules.classify(message, settings, headers);
       // The panel's list is filled here too: one pass over the same envelope the
       // notification decided on, so the two can never disagree about importance.
-      store.recordEnvelope(state, {
-        key,
+      store.recordEnvelope(target, {
+        key: target === state ? key : `uid:${uidValidity}:${message.uid}`,
         uid: message.uid,
         uidValidity,
         messageId: message.messageId,
@@ -217,7 +218,7 @@ function createWatcher(deps) {
         references,
         hasAttachments,
       });
-      if (!notifyNow || !deps.notify) continue;
+      if (!notifyNow || !deps.notify || (settings.unreadOnly && flags.includes("\\Seen"))) continue;
       if (store.hasSeen(state, key)) continue;
       if (verdict.level === "alert") {
         store.rememberSeen(state, key);
@@ -249,10 +250,13 @@ function createWatcher(deps) {
    *
    * @returns the envelopes it recorded, oldest first.
    */
-  async function loadOlder({ beforeUid, limit = OLDER_LIMIT } = {}) {
+  async function loadOlder({ beforeUid, uidValidity, limit = OLDER_LIMIT } = {}) {
     const settings = deps.settings();
     return withSession(async (session, box, capabilities) => {
       await probeFolders(session, capabilities);
+      if (uidValidity !== undefined && box.uidValidity !== uidValidity) {
+        throw Object.assign(new Error("the mailbox was renumbered; refresh before loading history"), { code: "MESSAGE_STALE" });
+      }
       const items = await session.fetchOlder({ beforeUid, limit });
       if (!items.length) return [];
       await handleItems(items, settings, box.uidValidity, { notifyNow: false });
@@ -275,14 +279,51 @@ function createWatcher(deps) {
     return true;
   }
 
+  /** Reconcile the latest page and any loaded history against the server's UID set. */
+  async function syncInbox(session, settings, uidValidity, uids) {
+    const oldest = store.oldestUid(state, uidValidity);
+    const loaded = oldest === null ? 0 : uids.filter((uid) => uid >= oldest).length;
+    const wanted = uids.slice(-Math.max(OLDER_LIMIT, loaded));
+    const serverUids = new Set(uids);
+    const current = new Set(wanted);
+    const cached = new Map(state.messages.map((entry) => [entry.uid, entry]));
+    const search = new Map((state.search?.messages ?? []).map((entry) => [entry.uid, entry]));
+    const missing = wanted.filter((uid) => !cached.has(uid)).slice(-OLDER_LIMIT);
+    const existing = [...new Set([...wanted.filter((uid) => cached.has(uid)), ...search.keys()])]
+      .filter((uid) => serverUids.has(uid));
+    const removed = new Set();
+    // Refresh each loaded UID once, even if it is visible in both lists.
+    for (let offset = 0; offset < existing.length; offset += options.maxFetch) {
+      const batch = existing.slice(offset, offset + options.maxFetch);
+      const refreshed = await session.fetchFlags(batch);
+      const present = new Set();
+      for (const item of refreshed) {
+        if (item.flags.includes("\\Deleted")) continue;
+        present.add(item.uid);
+        const flags = item.flags.filter((flag) => flag.startsWith("\\")).slice(0, 12);
+        const entry = cached.get(item.uid);
+        const result = search.get(item.uid);
+        if (entry) entry.flags = flags;
+        if (result) result.flags = flags;
+      }
+      for (const uid of batch) if (!present.has(uid)) removed.add(uid);
+    }
+    state.messages = state.messages.filter((entry) => current.has(entry.uid) && !removed.has(entry.uid));
+    if (state.search) state.search.messages = state.search.messages.filter((entry) => serverUids.has(entry.uid) && !removed.has(entry.uid));
+    for (let offset = 0; offset < missing.length; offset += options.maxFetch) {
+      const items = await session.fetch(missing.slice(offset, offset + options.maxFetch));
+      await handleItems(items.filter((item) => !item.flags.includes("\\Deleted")), settings, uidValidity, { notifyNow: false });
+    }
+  }
+
   /** One collection pass: everything above the cursor, in bounded rounds. */
-  async function collect(session, settings, uidValidity) {
+  async function collect(session, settings, uidValidity, uids) {
     let handled = 0;
     for (let round = 0; round < MAX_ROUNDS_PER_CYCLE; round += 1) {
       const afterUid = state.cursor?.maxUid ?? 0;
-      const uids = await session.searchNew({ afterUid, unseen: settings.unreadOnly });
-      if (!uids.length) break;
-      const batch = uids.slice(0, options.maxFetch);
+      const fresh = uids.filter((uid) => uid > afterUid);
+      if (!fresh.length) break;
+      const batch = fresh.slice(0, options.maxFetch);
       const items = await session.fetch(batch);
       if (!items.length) break;
       await handleItems(items, settings, uidValidity);
@@ -290,7 +331,7 @@ function createWatcher(deps) {
       store.advanceCursor(state, highest);
       await save();
       handled += items.length;
-      if (uids.length <= batch.length) break;
+      if (fresh.length <= batch.length) break;
     }
     return handled;
   }
@@ -351,7 +392,10 @@ function createWatcher(deps) {
     const settings = deps.settings();
     const handled = await withSession(async (session, box, capabilities) => {
       await probeFolders(session, capabilities);
-      return collect(session, settings, box.uidValidity);
+      const uids = await session.searchBy();
+      const handled = await collect(session, settings, box.uidValidity, uids);
+      await syncInbox(session, settings, box.uidValidity, uids);
+      return handled;
     });
     lastCheckAt = now();
     state.lastCheckAt = lastCheckAt;
@@ -484,6 +528,21 @@ function createWatcher(deps) {
      */
     async loadOlder(input) {
       return loadOlder(input);
+    },
+
+    async search({ query, append = false }) {
+      return withSession(async (session, box) => {
+        const prior = append && state.search?.query === query ? state.search : null;
+        const target = { query, messages: prior ? [...prior.messages] : [] };
+        const uids = await session.searchBy({ terms: query.split(/\s+/), beforeUid: prior?.beforeUid });
+        const wanted = uids.slice(-OLDER_LIMIT);
+        const items = await session.fetch(wanted);
+        await handleItems(items.filter((item) => !item.flags.includes("\\Deleted")), deps.settings(), box.uidValidity, { notifyNow: false, target });
+        target.beforeUid = wanted[0] ?? prior?.beforeUid ?? null;
+        target.atEnd = uids.length <= OLDER_LIMIT;
+        state.search = target;
+        return { atEnd: target.atEnd, added: items.length };
+      });
     },
 
     /**

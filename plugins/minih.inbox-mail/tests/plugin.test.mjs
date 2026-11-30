@@ -1424,15 +1424,15 @@ test("deleting on POP3 sends DELE for that one message and forgets it locally", 
   try {
     await waitForPolls(host);
     server.deliver(popMessage({ uidl: "BBB", subject: "Delete me on the server" }));
-    const snapshot = await checkUntil(plugin, 1, "the new POP3 message");
+    const snapshot = await checkUntil(plugin, 2, "the new POP3 message");
     assert.equal(snapshot.accounts[0].canDelete, true);
     assert.equal(snapshot.accounts[0].canArchive, false, "POP3 has no folders to archive into");
-    const [entry] = snapshot.messages;
+    const entry = snapshot.messages.find((item) => item.key === "pop3:BBB");
     const result = await panel(plugin, "inbox.delete", { accountId: "acc_1", key: entry.key });
     assert.equal(result.ok, true);
     assert.equal(result.final, true, "POP3 cannot undo a delete, and the panel says so");
     assert.deepEqual(server.deleteRequests, [2], "the second message in the maildrop");
-    assert.equal((await panel(plugin, "inbox.snapshot")).snapshot.messages.length, 0);
+    assert.deepEqual((await panel(plugin, "inbox.snapshot")).snapshot.messages.map((item) => item.key), ["pop3:AAA"]);
     const saved = readState(host);
     assert.equal(saved.accounts.acc_1.pop3.uidls.includes("BBB"), false, "the UIDL is forgotten with it");
   } finally {
@@ -1441,14 +1441,105 @@ test("deleting on POP3 sends DELE for that one message and forgets it locally", 
   }
 });
 
+test("panel searches the whole IMAP inbox in pages without changing history or persisting search results", async () => {
+  const server = createFakeServer({ uidNext: 301, messages: Array.from({ length: 300 }, (_, index) =>
+    message({ uid: index + 1, subject: `Mail ${index + 1}`, bodyText: index < 61 ? "hidden invoice keyword" : "unrelated" })) });
+  const host = fakeHost({ instances: [oneAccount()], servers: { "mailbox#acc_1": server } });
+  const plugin = await loadWith(host);
+  try {
+    await checkUntil(plugin, 50);
+    const query = "invoice keyword";
+    const first = await panel(plugin, "inbox.search", { accountId: "acc_1", query });
+    assert.equal(first.ok, true);
+    assert.equal(first.added, 50);
+    assert.equal(first.atEnd, false);
+    const snapshot = (await panel(plugin, "inbox.snapshot", { query })).snapshot;
+    assert.equal(snapshot.messages.length, 50);
+    assert.equal(snapshot.searchMessages.length, 50);
+    assert.equal(snapshot.searchMessages[0].uid, 61);
+    assert.equal(snapshot.searchMessages.every((entry) => entry.searchMatch), true);
+    const second = await panel(plugin, "inbox.search", { accountId: "acc_1", query, append: true });
+    assert.equal(second.added, 11);
+    assert.equal(second.atEnd, true);
+    const results = (await panel(plugin, "inbox.snapshot", { query })).snapshot;
+    assert.equal(results.searchMessages.length, 61);
+    assert.deepEqual(results.searchEnds, ["acc_1"]);
+    const oldest = results.searchMessages.at(-1);
+    const opened = await panel(plugin, "inbox.openMessage", { accountId: "acc_1", key: oldest.key });
+    assert.equal(opened.ok, true);
+    assert.equal(opened.message.subject, "Mail 1");
+    assert.equal((await panel(plugin, "inbox.setFlag", { accountId: "acc_1", key: oldest.key, flag: "flagged" })).ok, true);
+    await panel(plugin, "inbox.check", { instanceId: "acc_1" });
+    const refreshed = (await panel(plugin, "inbox.snapshot", { query })).snapshot;
+    const updated = refreshed.searchMessages.find((item) => item.uid === 1);
+    assert.equal(updated.unread, false);
+    assert.equal(updated.starred, true);
+    assert.equal(refreshed.messages.length, 50);
+    assert.equal(readState(host).accounts.acc_1.search, undefined);
+    assert.equal((await panel(plugin, "inbox.snapshot")).snapshot.searchMessages.length, 0);
+  } finally {
+    await plugin.onUnload();
+    rmSync(host.dataPath, { recursive: true, force: true });
+  }
+});
+
+test("POP3 history can page past the disk cache limit", async () => {
+  const server = createFakePop3Server({ messages: Array.from({ length: 205 }, (_, index) =>
+    popMessage({ uidl: `M${index + 1}`, subject: `Mail ${index + 1}` })) });
+  const host = fakeHost({ instances: [oneAccount("owner@example.com", { fields: {
+    server: "pop.example.com", port: "995", protocol: "pop3", security: "tls",
+  } })], servers: { "mailbox#acc_1": server } });
+  const plugin = await loadWith(host);
+  try {
+    await checkUntil(plugin, 50);
+    for (const size of [50, 50, 50, 5]) {
+      assert.equal((await panel(plugin, "inbox.loadOlder", { accountId: "acc_1" })).added, size);
+    }
+    await panel(plugin, "inbox.check", { instanceId: "acc_1" });
+    const snapshot = (await panel(plugin, "inbox.snapshot")).snapshot;
+    assert.equal(snapshot.messages.length, 205);
+    assert.equal(readState(host).accounts.acc_1.messages.length, 200);
+    assert.equal((await panel(plugin, "inbox.openMessage", { accountId: "acc_1", key: "pop3:M1" })).ok, true);
+    assert.equal((await panel(plugin, "inbox.loadOlder", { accountId: "acc_1" })).atEnd, true);
+  } finally {
+    await plugin.onUnload();
+    rmSync(host.dataPath, { recursive: true, force: true });
+  }
+});
+
+test("history pages beyond the disk cache limit, survive a refresh and remain actionable", async () => {
+  const server = createFakeServer({ uidNext: 502, messages: Array.from({ length: 251 }, (_, index) =>
+    message({ uid: index * 2 + 1, subject: `Mail ${index + 1}` })) });
+  const host = fakeHost({ instances: [oneAccount()], servers: { "mailbox#acc_1": server } });
+  const plugin = await loadWith(host);
+  try {
+    await checkUntil(plugin, 50);
+    for (let page = 0; page < 5; page += 1) {
+      const result = await panel(plugin, "inbox.loadOlder", { accountId: "acc_1" });
+      assert.equal(result.ok, true);
+      assert.equal(result.added, page === 4 ? 1 : 50);
+    }
+    const snapshot = (await panel(plugin, "inbox.snapshot")).snapshot;
+    assert.equal(snapshot.messages.length, 251);
+    assert.equal(readState(host).accounts.acc_1.messages.length, 200);
+    await panel(plugin, "inbox.check", { instanceId: "acc_1" });
+    const after = (await panel(plugin, "inbox.snapshot")).snapshot;
+    assert.equal(after.messages.length, 251);
+    const last = after.messages.at(-1);
+    assert.equal(last.uid, 1);
+    const opened = await panel(plugin, "inbox.openMessage", { accountId: "acc_1", key: last.key });
+    assert.equal(opened.ok, true);
+    assert.equal(opened.message.subject, "Mail 1");
+    assert.equal((await panel(plugin, "inbox.loadOlder", { accountId: "acc_1" })).atEnd, true);
+  } finally {
+    await plugin.onUnload();
+    rmSync(host.dataPath, { recursive: true, force: true });
+  }
+});
+
 test("load older walks back through the mailbox and announces nothing", async () => {
-  // `uidNext` is what the first poll baselines on: starting at 4 means the three
-  // messages already in the mailbox are behind the cursor, which is exactly the
-  // case "load older" exists for.
-  const server = createFakeServer({ uidNext: 4 });
-  server.add(message({ uid: 1, subject: "Older one" }));
-  server.add(message({ uid: 2, subject: "Older two" }));
-  server.add(message({ uid: 3, subject: "Older three" }));
+  const server = createFakeServer({ uidNext: 54, messages: Array.from({ length: 53 }, (_, index) =>
+    message({ uid: index + 1, subject: `Mail ${index + 1}` })) });
   const host = fakeHost({
     instances: [oneAccount()],
     servers: { "mailbox#acc_1": server },
@@ -1457,22 +1548,19 @@ test("load older walks back through the mailbox and announces nothing", async ()
   const plugin = await loadWith(host);
   try {
     await waitForPolls(host);
-    // The baseline is "watch from here": the three messages already there are
-    // behind the cursor and are not in the list.
-    assert.equal((await panel(plugin, "inbox.snapshot")).snapshot.messages.length, 0);
-    server.add(message({ uid: 4, subject: "Newest", bodyText: "The newest one." }));
-    const before = await checkUntil(plugin, 1, "the newest message");
+    await checkUntil(plugin, 50, "the initial page");
+    const before = (await panel(plugin, "inbox.snapshot")).snapshot;
+    assert.deepEqual(before.messages.map((entry) => entry.uid), Array.from({ length: 50 }, (_, index) => 53 - index));
     const notified = host.notifications.length;
     const result = await panel(plugin, "inbox.loadOlder", { accountId: "acc_1" });
     assert.equal(result.ok, true);
     assert.equal(result.added, 3, "the three messages below the oldest UID the panel had");
     const after = (await panel(plugin, "inbox.snapshot")).snapshot;
-    assert.deepEqual(
-      after.messages.map((entry) => entry.subject),
-      ["Newest", "Older three", "Older two", "Older one"],
-    );
+    assert.deepEqual(after.messages.map((entry) => entry.uid), Array.from({ length: 53 }, (_, index) => 53 - index));
     assert.equal(host.notifications.length, notified, "browsing older mail is not news");
-    assert.equal(readState(host).accounts.acc_1.cursor.maxUid, 4, "the cursor did not move");
+    assert.equal(readState(host).accounts.acc_1.cursor.maxUid, 53, "the cursor did not move");
+    await panel(plugin, "inbox.check", { instanceId: "acc_1" });
+    assert.equal((await panel(plugin, "inbox.snapshot")).snapshot.messages.length, 53);
     const again = await panel(plugin, "inbox.loadOlder", { accountId: "acc_1" });
     assert.equal(again.added, 0);
     assert.equal(again.atEnd, true);

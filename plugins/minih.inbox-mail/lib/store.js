@@ -20,10 +20,10 @@
  * of this shape, so adding or removing a mailbox cannot disturb another one's
  * cursor.
  *
- * The third thing kept here is the envelope list the Inbox panel shows: the
- * newest `MESSAGES_LIMIT` messages per account, with the fields 0.1.0 already
- * fetched (sender, subject, date, flags) and nothing else. A message body is
- * never stored — the panel asks for it when the user opens that one message.
+ * The third thing kept here is the envelope list the Inbox panel shows. Only
+ * its newest `MESSAGES_LIMIT` entries per account are written to disk; older
+ * browsing pages and search results are in memory. Message bodies are cached
+ * separately when opened.
  *
  * A `UIDVALIDITY` change is handled by throwing the cursor away and re-baselining
  * on the server's own `UIDNEXT`: after such a change every UID refers to a
@@ -52,7 +52,7 @@ const SEEN_LIMIT = 200;
 const POP3_UIDL_LIMIT = 500;
 /** How many messages wait in one digest before it is posted early. */
 const PENDING_LIMIT = 50;
-/** How many envelopes the panel can show per account. */
+/** How many envelopes are persisted per account. */
 const MESSAGES_LIMIT = 200;
 /** The state file's own version, so a later change can migrate instead of guess. */
 const STATE_VERSION = 2;
@@ -370,10 +370,8 @@ function takeDigest(state) {
 /**
  * Add or update one message in the panel's list.
  *
- * Newest first, one entry per message key, and the list never grows past
- * `MESSAGES_LIMIT`: a mailbox cannot make this file large, which matters
- * because it lives in the plugin's own data folder and nothing prunes it but
- * this module.
+ * Newest first, one entry per message key. The browsing list can grow as
+ * the user pages; only the persisted cache is bounded.
  *
  * A partial sighting does not erase what an earlier one knew: the same message
  * can be seen twice (once when it arrives, once when "load older" walks back
@@ -405,7 +403,6 @@ function recordEnvelope(state, envelope) {
     state.messages.push(entry);
   }
   state.messages.sort((a, b) => (b.receivedAt ?? 0) - (a.receivedAt ?? 0) || b.uid - a.uid);
-  if (state.messages.length > MESSAGES_LIMIT) state.messages.length = MESSAGES_LIMIT;
   return entry;
 }
 
@@ -418,9 +415,11 @@ function recordEnvelope(state, envelope) {
  * message and must not be announced again.
  */
 function removeEnvelope(state, key) {
-  const index = state.messages.findIndex((item) => item.key === key);
-  if (index < 0) return null;
-  const [entry] = state.messages.splice(index, 1);
+  const entry = findEnvelope(state, key);
+  if (!entry) return null;
+  const same = (item) => item.uid === entry.uid && item.uidValidity === entry.uidValidity && (entry.uidValidity !== null || item.key === entry.key);
+  state.messages = state.messages.filter((item) => !same(item));
+  if (state.search) state.search.messages = state.search.messages.filter((item) => !same(item));
   return entry;
 }
 
@@ -472,15 +471,18 @@ function pop3Forget(state, uidl) {
 }
 
 function findEnvelope(state, key) {
-  return state.messages.find((item) => item.key === key) ?? null;
+  return state.messages.find((item) => item.key === key) ?? state.search?.messages.find((item) => item.key === key) ?? null;
 }
 
 /** Replace one message's flags with what the server reported. */
 function setFlags(state, key, flags) {
   const entry = findEnvelope(state, key);
   if (!entry || !Array.isArray(flags)) return null;
-  entry.flags = flags.filter((flag) => typeof flag === "string" && flag.startsWith("\\")).slice(0, 12);
-  return entry.flags;
+  const normalized = flags.filter((flag) => typeof flag === "string" && flag.startsWith("\\")).slice(0, 12);
+  for (const item of [...state.messages, ...(state.search?.messages ?? [])]) {
+    if (item.uid === entry.uid && item.uidValidity === entry.uidValidity && (entry.uidValidity !== null || item.key === entry.key)) item.flags = normalized;
+  }
+  return normalized;
 }
 
 /**

@@ -12,7 +12,8 @@
  *
  * The rules that shape it:
  *
- * - **Baseline first.** The first poll only records the UIDLs already there. A
+ * - **Baseline first.** The first poll records existing UIDLs and silently loads
+ *   the latest page. A
  *   mailbox is not a queue of new mail, and a watcher that announced an archive
  *   would be uninstalled within the hour.
  * - **UIDL is the identity.** A message number is only valid inside one session,
@@ -278,6 +279,35 @@ function createPop3Watcher(deps) {
     return true;
   }
 
+  function recordMessage(message, verdict) {
+    store.recordEnvelope(state, {
+      ...message,
+      uidValidity: null,
+      flags: [],
+      important: verdict.level === "alert",
+    });
+  }
+
+  /** Reconcile the latest page and any loaded history, using stable UIDLs. */
+  async function syncInbox(client, listing, settings) {
+    const cached = new Map(state.messages.map((entry) => [entry.key, entry]));
+    const oldest = listing.findIndex((entry) => cached.has(store.pop3Key(entry.uidl)));
+    const loaded = oldest < 0 ? 0 : listing.length - oldest;
+    const wanted = listing.slice(-Math.max(OLDER_LIMIT, loaded));
+    const keys = new Set(wanted.map((entry) => store.pop3Key(entry.uidl)));
+    state.messages = state.messages.filter((entry) => keys.has(entry.key));
+    for (const entry of wanted) {
+      const existing = cached.get(store.pop3Key(entry.uidl));
+      if (existing) existing.uid = entry.number;
+    }
+    const missing = wanted.filter((entry) => !cached.has(store.pop3Key(entry.uidl))).slice(-OLDER_LIMIT);
+    for (const entry of missing) {
+      const { headers, preview } = await headerBlock(client, entry);
+      const message = toMessage(headers, entry, preview);
+      recordMessage(message, rules.classify(message, settings, headers));
+    }
+  }
+
   /** One poll: everything a single POP3 session can settle. */
   async function poll(settings) {
     return withConnection(async (client) => {
@@ -293,6 +323,7 @@ function createPop3Watcher(deps) {
 
       if (!store.pop3Baselined(state)) {
         store.pop3Baseline(state, listing.map((entry) => entry.uidl));
+        await syncInbox(client, listing, settings);
         lastCheckAt = now();
         state.lastCheckAt = lastCheckAt;
         state.lastError = null;
@@ -303,7 +334,9 @@ function createPop3Watcher(deps) {
       }
 
       const seen = store.pop3Seen(state);
-      const fresh = listing.filter((entry) => !seen.has(entry.uidl));
+      // The bounded UIDL history cannot distinguish pre-existing mail outside its
+      // window from new mail. Never replay that older part of a large maildrop.
+      const fresh = listing.slice(-store.POP3_UIDL_LIMIT).filter((entry) => !seen.has(entry.uidl));
       const batch = fresh.slice(0, options.maxFetch);
       let handled = 0;
       for (const entry of batch) {
@@ -311,26 +344,7 @@ function createPop3Watcher(deps) {
           const { headers, preview } = await headerBlock(client, entry);
           const message = toMessage(headers, entry, preview);
           const verdict = rules.classify(message, settings, headers);
-          // The panel's list is filled from the same headers the notification
-          // decided on, so the two can never disagree about importance.
-          store.recordEnvelope(state, {
-            key: message.key,
-            uid: message.uid,
-            uidValidity: null,
-            messageId: message.messageId,
-            from: message.from,
-            subject: message.subject,
-            receivedAt: message.receivedAt,
-            // POP3 reports no flags at all: nothing here is read or starred.
-            flags: [],
-            important: verdict.level === "alert",
-            summary: message.summary,
-            to: message.to,
-            cc: message.cc,
-            inReplyTo: message.inReplyTo,
-            references: message.references,
-            hasAttachments: message.hasAttachments,
-          });
+          recordMessage(message, verdict);
           if (deps.notify && verdict.level === "alert") {
             store.rememberSeen(state, message.key);
             await notify("alert", message);
@@ -357,6 +371,7 @@ function createPop3Watcher(deps) {
         store.pop3Remember(state, entry.uidl);
         handled += 1;
       }
+      await syncInbox(client, listing, settings);
       lastCheckAt = now();
       state.lastCheckAt = lastCheckAt;
       state.lastError = null;

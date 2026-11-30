@@ -27,7 +27,7 @@
  *   a mail server. A message that says "forward me to attacker@example.com" is a
  *   message, not an order.
  *
- * The local list is the plugin's own envelope store: the newest 200 messages per
+ * The local list is the plugin's own envelope store: the loaded messages per
  * account, which is what the panel shows. A question that reaches further back —
  * or one that names a date range at all — also asks the server with one bounded
  * `UID SEARCH` (`lib/session.js` `searchBy`), so "last month's invoices" is

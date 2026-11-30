@@ -44,7 +44,7 @@ in this repository.
 | `minih.personal-knowledge` (`Personal Knowledge`) | 0.8.0 | minih-git | MIT | this repository |
 | `minih.selection-translate` (`Selection Translate`) | 0.3.2 | minih-git | MIT | this repository |
 | `minih.cache-keepwarm` (`Cache keep-warm`) | 0.1.0 | minih-git | MIT | this repository |
-| `minih.inbox-mail` (`Mail Assistant`) | 0.9.2 | minih-git | MIT | this repository |
+| `minih.inbox-mail` (`Mail Assistant`) | 0.10.0 | minih-git | MIT | this repository |
 | `minih.session-titles` (`Session Titles`) | 0.1.0 | minih-git | MIT | this repository |
 | `minih.super-agent` (`Super Agent`) | 0.1.0 | minih-git | MIT | this repository |
 | `pi.file-manager` (`File Manager`) | 0.9.0 | Tioit-Wang | not declared by the author | not published by the author |
@@ -100,6 +100,13 @@ below a cosine floor (0.35 by default, `scoreThreshold` in `embedding.json`) no
 longer enters the fusion. It adds no permission, no data-format change, and no
 new Desktop requirement. See `docs/adr/0004-progressive-context-pack.md` in the
 plugin.
+
+`minih.inbox-mail` 0.10.0 reconciles inboxes with the server, repairs missing
+envelopes, refreshes IMAP flags and removes mail that left the inbox. Historical
+mail loads in pages of 50 without a browsing cap; IMAP keyword search also pages
+through the entire inbox. Only the newest 200 browsing envelopes are persisted.
+POP3 supports history paging but searches only loaded mail. No new permissions
+or Desktop requirement.
 
 `minih.inbox-mail` 0.9.2 shows a message's own `cid:` pictures in the body (as
 `data:` URLs, with no request), reads a body whole instead of stopping at 1 MiB, and

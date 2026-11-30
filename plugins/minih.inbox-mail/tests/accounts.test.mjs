@@ -114,13 +114,14 @@ test("a stored envelope keeps only the fields the panel needs", () => {
   assert.equal("html" in saved, false);
 });
 
-test("the message list is bounded per account and ordered newest first", () => {
+test("the browsing list is ordered and only the persisted cache is bounded", () => {
   const root = accounts.emptyRoot();
   const state = accounts.accountState(root, "acc_1");
   for (let uid = 1; uid <= store.MESSAGES_LIMIT + 25; uid += 1) {
     store.recordEnvelope(state, { key: `<${uid}@x>`, uid, receivedAt: uid });
   }
-  assert.equal(state.messages.length, store.MESSAGES_LIMIT);
+  assert.equal(state.messages.length, store.MESSAGES_LIMIT + 25);
+  assert.equal(accounts.persistedRoot(root).accounts.acc_1.messages.length, store.MESSAGES_LIMIT);
   assert.equal(state.messages[0].uid, store.MESSAGES_LIMIT + 25);
   assert.equal(state.messages.every((message, index, list) => index === 0 || list[index - 1].receivedAt >= message.receivedAt), true);
 });

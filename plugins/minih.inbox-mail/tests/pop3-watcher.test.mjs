@@ -76,13 +76,34 @@ test("the first poll records a baseline and announces nothing", async () => {
     assert.deepEqual(harness.notifications, [], "an archive is not new mail");
     assert.equal(store.pop3Baselined(harness.state), true);
     assert.deepEqual(harness.state.pop3.uidls, ["AAA", "BBB"]);
-    assert.deepEqual(harness.state.messages, [], "the panel starts empty, like the IMAP path");
-    // Headers-only commands: no TOP for mail that was already there.
+    assert.deepEqual(harness.state.messages.map((entry) => entry.key).sort(), ["pop3:AAA", "pop3:BBB"]);
+    // Existing mail is loaded without downloading whole bodies.
     assert.deepEqual(
       server.sentLines.map((line) => line.split(" ")[0]),
-      ["CAPA", "STAT", "UIDL", "QUIT"],
+      ["CAPA", "STAT", "UIDL", "TOP", "TOP", "QUIT"],
     );
     assert.equal(harness.watcher.status.phase, "connected");
+  } finally {
+    await harness.watcher.stop();
+  }
+});
+
+test("an existing POP3 cache is repaired and externally removed mail disappears", async () => {
+  const server = createFakePop3Server({ messages: [popMessage({ uidl: "AAA" }), popMessage({ uidl: "BBB" })] });
+  const state = store.emptyState();
+  store.pop3Baseline(state, ["AAA", "BBB"]);
+  const harness = createHarness(server, { state });
+  try {
+    await harness.watcher.checkNow();
+    assert.deepEqual(state.messages.map((entry) => entry.key).sort(), ["pop3:AAA", "pop3:BBB"]);
+    store.markReadLocally(state, "pop3:BBB");
+    server.entries = server.entries.filter((entry) => entry.uidl !== "AAA");
+    await harness.watcher.checkNow();
+    assert.deepEqual(state.messages.map((entry) => entry.key), ["pop3:BBB"]);
+    assert.equal(state.messages[0].uid, 1);
+    assert.equal(store.hasReadLocally(state, "pop3:BBB"), true);
+    assert.deepEqual(harness.notifications, []);
+    assert.deepEqual(server.deleteRequests, []);
   } finally {
     await harness.watcher.stop();
   }

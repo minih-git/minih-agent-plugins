@@ -55,6 +55,9 @@ const state = {
   accountId: "all",
   filter: "all",
   query: "",
+  searching: false,
+  searchGeneration: 0,
+  searchReady: new Set(),
   selected: null,
   /**
    * The conversations the reader has folded open, by thread id.
@@ -68,6 +71,7 @@ const state = {
   notice: null,
   busy: false,
   loadingOlder: false,
+  olderEnds: new Set(),
   sidebar: true,
   /** The account whose "⋯" menu is open, if any. */
   menu: null,
@@ -92,6 +96,7 @@ const state = {
 };
 
 let noticeTimer = null;
+let searchTimer = null;
 /** The composer, created once in `wire()`. */
 let composer = null;
 
@@ -120,6 +125,7 @@ const nodes = {
   groups: document.getElementById("groups"),
   messagesEmpty: document.getElementById("messages-empty"),
   listFoot: document.getElementById("list-foot"),
+  searchHint: document.getElementById("search-hint"),
   older: document.getElementById("btn-older"),
   reader: document.getElementById("reader"),
   back: document.getElementById("btn-back"),
@@ -305,7 +311,10 @@ async function loadAppearance() {
 
 async function refresh({ quiet = false } = {}) {
   try {
-    const result = await call("inbox.snapshot");
+    const query = state.query.trim();
+    const generation = state.searchGeneration;
+    const result = await call("inbox.snapshot", { query });
+    if (generation !== state.searchGeneration) return;
     state.snapshot = result.snapshot ?? null;
     if (!quiet) setBanner(state.notice?.message ?? null, false);
     render();
@@ -464,6 +473,7 @@ function renderAccounts() {
           onClick: () => {
             state.accountId = "all";
             state.menu = null;
+            if (state.query.trim()) scheduleSearch();
             render();
           },
         },
@@ -494,6 +504,7 @@ function renderAccounts() {
         onClick: () => {
           state.accountId = selected ? "all" : account.instanceId;
           state.menu = null;
+          if (state.query.trim()) scheduleSearch();
           render();
         },
       },
@@ -555,6 +566,7 @@ function renderAccounts() {
         ["mailOpen", table.menuOnlyThis, () => {
           state.accountId = account.instanceId;
           state.menu = null;
+          if (state.query.trim()) scheduleSearch();
           render();
         }],
         ["refresh", table.menuCheckThis, () => {
@@ -619,9 +631,13 @@ function listOptions() {
   return { accountId: state.accountId, filter: state.filter, query: state.query };
 }
 
+function listMessages() {
+  return state.query.trim() ? state.snapshot?.searchMessages ?? [] : state.snapshot?.messages ?? [];
+}
+
 function renderList() {
   const table = t();
-  const messages = state.snapshot?.messages ?? [];
+  const messages = listMessages();
   const groups = groupThreads(messages, listOptions());
   const sections = groups.map((group) => {
     const heading = el("h3", { class: "group-title", text: table.groups[group.id] ?? group.id });
@@ -636,23 +652,17 @@ function renderList() {
   if (empty) {
     const accounts = state.snapshot?.accounts?.length ?? 0;
     if (!accounts) nodes.messagesEmpty.textContent = table.emptyAccounts;
-    else if (state.query) nodes.messagesEmpty.textContent = table.emptySearch;
+    else if (state.query) nodes.messagesEmpty.textContent = state.searching ? table.searching : table.emptySearch;
     else if (state.filter !== "all") nodes.messagesEmpty.textContent = table.emptyFilter;
     else nodes.messagesEmpty.textContent = table.emptyMessages;
   }
 
-  // "Load older" belongs to one account: with "all inboxes" there is no single
-  // mailbox to walk back through, and saying so would be a lie.
-  const account = state.accountId === "all" ? null : accountById(state.accountId);
-  const limit = state.snapshot?.limits?.messagesPerAccount ?? 200;
-  const full = Boolean(account) && (account.messageCount ?? 0) >= limit;
-  nodes.listFoot.classList.toggle("is-hidden", !account);
-  nodes.older.disabled = state.loadingOlder || full;
-  nodes.older.textContent = state.loadingOlder
-    ? table.loadingOlder
-    : full
-      ? table.limitReached
-      : table.loadOlder;
+  const targets = olderTargets();
+  nodes.listFoot.classList.toggle("is-hidden", !targets.length && !state.loadingOlder);
+  nodes.older.disabled = state.loadingOlder || state.searching || state.busy || !targets.length;
+  nodes.older.textContent = state.loadingOlder ? table.loadingOlder : state.query.trim() ? table.moreSearch : table.loadOlder;
+  nodes.searchHint.hidden = !(state.query.trim() && selectedAccounts().some((account) => account.protocol === "pop3"));
+  nodes.searchHint.textContent = table.pop3SearchHint;
 }
 
 /**
@@ -1445,21 +1455,74 @@ async function archiveMessage(message) {
   }
 }
 
+function selectedAccounts() {
+  return (state.snapshot?.accounts ?? []).filter((account) =>
+    state.accountId === "all" || account.instanceId === state.accountId);
+}
+
+function olderTargets() {
+  return selectedAccounts().filter((account) => state.query.trim()
+    ? account.protocol === "pop3" ? account.messageCount > 0 && !state.olderEnds.has(account.instanceId)
+      : state.searchReady.has(account.instanceId) && !state.snapshot?.searchEnds?.includes(account.instanceId)
+    : account.messageCount > 0 && !state.olderEnds.has(account.instanceId));
+}
+
+function scheduleSearch(query = state.query) {
+  state.query = query;
+  const generation = ++state.searchGeneration;
+  clearTimeout(searchTimer);
+  state.searchReady.clear();
+  if (state.snapshot) state.snapshot = { ...state.snapshot, searchMessages: [], searchEnds: [] };
+  state.searching = Boolean(query.trim());
+  render();
+  if (state.searching) searchTimer = setTimeout(() => void runSearch(generation), 300);
+}
+
+async function runSearch(generation) {
+  if (generation !== state.searchGeneration) return;
+  const query = state.query.trim();
+  const targets = selectedAccounts().filter((account) => account.protocol !== "pop3");
+  try {
+    const results = await Promise.allSettled(targets.map(async (account) => {
+      await call("inbox.search", { accountId: account.instanceId, query });
+      if (generation === state.searchGeneration) state.searchReady.add(account.instanceId);
+    }));
+    if (generation !== state.searchGeneration) return;
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed) setBanner(describe(failed.reason, t().searchFailed), true);
+    await refresh({ quiet: true });
+  } finally {
+    if (generation === state.searchGeneration) {
+      state.searching = false;
+      render();
+    }
+  }
+}
+
 async function loadOlder() {
-  if (state.busy || state.loadingOlder) return;
-  const account = state.accountId === "all" ? null : accountById(state.accountId);
-  if (!account) return;
+  if (state.busy || state.loadingOlder || state.searching) return;
+  const targets = olderTargets();
+  if (!targets.length) return;
   const table = t();
+  const query = state.query.trim();
+  const generation = state.searchGeneration;
   state.loadingOlder = true;
   render();
   try {
-    const result = await call("inbox.loadOlder", { accountId: account.instanceId });
-    if (result.reachedLimit) setNotice(table.limitReached);
-    else if (!result.added) setNotice(table.noOlder);
-    else setNotice(table.oldMailLoaded(result.added));
+    const results = await Promise.allSettled(targets.map(async (account) => {
+      const serverSearch = query && account.protocol !== "pop3";
+      const result = serverSearch
+        ? await call("inbox.search", { accountId: account.instanceId, query, append: true })
+        : await call("inbox.loadOlder", { accountId: account.instanceId });
+      if (!serverSearch && result.atEnd) state.olderEnds.add(account.instanceId);
+      return result.added;
+    }));
+    if (generation !== state.searchGeneration) return;
+    const added = results.reduce((sum, result) => sum + (result.status === "fulfilled" ? result.value : 0), 0);
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed) setBanner(describe(failed.reason, table.olderFailed), true);
+    else if (!added && !query) setNotice(table.noOlder);
     await refresh({ quiet: true });
-  } catch (error) {
-    setBanner(describe(error, table.olderFailed), true);
   } finally {
     state.loadingOlder = false;
     render();
@@ -1595,7 +1658,7 @@ function inField(target) {
 }
 
 function moveSelection(delta) {
-  const rows = visibleMessages(state.snapshot?.messages ?? [], { ...listOptions(), expanded: state.expanded });
+  const rows = visibleMessages(listMessages(), { ...listOptions(), expanded: state.expanded });
   if (!rows.length) return;
   const current = rows.findIndex((message) => sameMessage(state.selected, message));
   const next = stepIndex(current, delta, rows.length);
@@ -1691,10 +1754,8 @@ function handleKey(event) {
     case "clear":
       // Escape in the search box clears it and gives the keyboard back.
       event.preventDefault();
-      state.query = "";
-      nodes.search.value = "";
+      scheduleSearch("");
       nodes.search.blur();
-      render();
       return;
     case "close":
       event.preventDefault();
@@ -1702,8 +1763,7 @@ function handleKey(event) {
         closeConfirm();
       } else if (state.reader) closeReader();
       else if (state.query) {
-        state.query = "";
-        render();
+        scheduleSearch("");
       } else if (state.menu || state.confirming) {
         state.menu = null;
         state.confirming = null;
@@ -1735,6 +1795,10 @@ function wire() {
     onClosed: onComposerClosed,
   });
   nodes.older.addEventListener("click", () => void loadOlder());
+  nodes.groups.addEventListener("scroll", () => {
+    const { scrollTop, scrollHeight, clientHeight } = nodes.groups;
+    if (scrollTop > 0 && scrollHeight - scrollTop - clientHeight < 160) void loadOlder();
+  }, { passive: true });
   nodes.back.addEventListener("click", () => closeReader());
   nodes.confirmNo.addEventListener("click", () => closeConfirm());
   nodes.confirmYes.addEventListener("click", () => {
@@ -1755,14 +1819,11 @@ function wire() {
     render();
   });
   nodes.search.addEventListener("input", () => {
-    state.query = nodes.search.value;
-    render();
+    scheduleSearch(nodes.search.value);
   });
   nodes.searchClear.addEventListener("click", () => {
-    state.query = "";
-    nodes.search.value = "";
+    scheduleSearch("");
     nodes.search.focus();
-    render();
   });
   // A click anywhere but a menu closes it, which is what a popover owes a user.
   document.addEventListener("click", (event) => {

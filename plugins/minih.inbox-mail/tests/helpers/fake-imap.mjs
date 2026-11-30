@@ -271,6 +271,13 @@ export function createFakeServer(options = {}) {
       push(`${tag} NO FETCH failed\r\n`);
       return;
     }
+    if (/\(UID FLAGS\)$/i.test(command)) {
+      for (const entry of wanted) {
+        push(`* ${sequenceOf(entry.uid)} FETCH (UID ${entry.uid} FLAGS (${entry.flags.join(" ")}))\r\n`);
+      }
+      push(`${tag} OK FETCH completed\r\n`);
+      return;
+    }
     // A body fetch: the whole message, capped by the `<0.N>` octet range the
     // plugin asked for, exactly like a real server's partial section.
     if (/BODY\.PEEK\[\]/i.test(command)) {
@@ -425,6 +432,7 @@ export function createFakeServer(options = {}) {
     };
     const sender = quoted("FROM");
     const subject = quoted("SUBJECT");
+    const terms = [...rest.matchAll(/\bTEXT "((?:[^"\\]|\\.)*)"/gi)].map((match) => match[1].replace(/\\(.)/g, "$1").toLowerCase());
     const since = imapDay(/SINCE (\S+)/i.exec(rest)?.[1]);
     const before = imapDay(/BEFORE (\S+)/i.exec(rest)?.[1]);
     const range = /UID (\d+):(\S+)/i.exec(rest);
@@ -439,6 +447,7 @@ export function createFakeServer(options = {}) {
         return `${entry.from?.name ?? ""} ${entry.from?.address ?? ""}`.toLowerCase().includes(sender);
       })
       .filter((entry) => !subject || String(entry.subject ?? "").toLowerCase().includes(subject))
+      .filter((entry) => terms.every((term) => rawMessage(entry).toLowerCase().includes(term)))
       .filter((entry) => since === null || Date.parse(entry.date) >= since)
       .filter((entry) => before === null || Date.parse(entry.date) < before)
       .map((entry) => entry.uid);

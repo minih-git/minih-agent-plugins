@@ -265,6 +265,15 @@ test("a conversation never crosses a mailbox", () => {
   assert.deepEqual(threads.map((thread) => thread.accountId), ["acc_2", "acc_1"]);
 });
 
+test("independent messages with identical original subjects remain separate", () => {
+  const messages = [
+    message({ uid: 1, key: "a", messageId: "<a@example.com>", subject: "生日快乐", receivedAt: NOW - 2000 }),
+    message({ uid: 2, key: "b", messageId: "<b@example.com>", subject: "生日快乐", receivedAt: NOW - 1000 }),
+  ];
+  const threads = groupThreads(messages, { now: NOW }).flatMap((group) => group.items);
+  assert.deepEqual(threads.map((thread) => thread.items.map((entry) => entry.key)), [["b"], ["a"]]);
+});
+
 test("messages with no subject are never merged by one", () => {
   const messages = [
     message({ uid: 1, key: "a", subject: "", receivedAt: NOW - 2000 }),

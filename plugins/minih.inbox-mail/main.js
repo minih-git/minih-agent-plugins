@@ -118,7 +118,7 @@ function persist() {
       // a JSON document, and a crash in the middle leaves the previous state —
       // with its UID cursor — intact instead of an empty file.
       const temporary = `${file}.tmp`;
-      await fs.writeFile(temporary, JSON.stringify(root, null, 2), "utf8");
+      await fs.writeFile(temporary, JSON.stringify(accountsFile.persistedRoot(root), null, 2), "utf8");
       await fs.rename(temporary, file);
     })
     .catch((error) => {
@@ -183,7 +183,7 @@ async function onPanelInvoke(channel, payload) {
     switch (String(channel)) {
       case "inbox.snapshot": {
         await refreshLocale();
-        return { ok: true, snapshot: runtime.snapshot(locale) };
+        return { ok: true, snapshot: runtime.snapshot(locale, String(payload?.query ?? "").trim()) };
       }
       case "inbox.addAccount": {
         const result = await runtime.addAccount();
@@ -206,6 +206,8 @@ async function onPanelInvoke(channel, payload) {
       // Since 0.4.0 the panel can also walk back through a mailbox, and it can
       // delete or archive the one message the user picked. All three are one
       // short session, and none of them is reachable from the poll path.
+      case "inbox.search":
+        return { ok: true, ...(await runtime.search(payload ?? {})) };
       case "inbox.loadOlder":
         return { ok: true, ...(await runtime.loadOlder(payload ?? {})) };
       case "inbox.delete":

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.10.0
+
+- Reconcile IMAP and POP3 inboxes with the server on each check. Load the latest
+  50 envelopes on first connection, repair holes in existing caches, retain
+  loaded history, and remove messages
+  that have left the inbox. Refresh IMAP read and starred flags without fetching
+  bodies. The unread-only setting affects reports, not synchronization.
+- Keep independent messages with identical original subjects on separate rows.
+- Browse historical mail in 50-envelope pages by scrolling or clicking Load older;
+  no display cap. Persist only the latest 200 browsing envelopes per account.
+- Search the full IMAP inbox by keyword and load matches in pages without altering
+  inbox history. POP3 search is explicitly limited to loaded mail.
+
 ## 0.9.2
 
 - **One message's body is read whole.** Opening a message used to download at most

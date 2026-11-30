@@ -15,7 +15,7 @@ import { createHarness, stays, waitFor } from "./helpers/harness.mjs";
 
 const SETTINGS = { importantSenders: "boss@example.com", keywords: "发票", digestMinutes: 30 };
 
-test("the first poll only sets the cursor and reports nothing", async () => {
+test("the first poll loads existing mail silently and sets the cursor", async () => {
   const server = createFakeServer({
     uidNext: 4,
     messages: [
@@ -31,18 +31,38 @@ test("the first poll only sets the cursor and reports nothing", async () => {
     assert.equal(result.handled, 0);
     assert.deepEqual(harness.state.cursor, { uidValidity: 7, maxUid: 3 });
     assert.equal(harness.notifications.length, 0, "the archive is not new mail");
-    // One short session: connect, look, log out. The search starts above the
-    // baseline the SELECT just set, so no old mail is fetched.
-    assert.deepEqual(
-      server.sentLines.map((line) => line.split(" ").slice(1).join(" ")),
-      [
-        "CAPABILITY",
-        "ID (\"name\" \"test\" \"vendor\" \"minih\" \"version\" \"0.0.0\")",
-        "SELECT \"INBOX\"",
-        "UID SEARCH UID 4:*",
-        "LOGOUT",
-      ],
-    );
+    assert.deepEqual(harness.state.messages.map((entry) => entry.uid).sort(), [1, 2, 3]);
+    assert.equal(server.sentLines.filter((line) => line.includes("BODY.PEEK[HEADER.FIELDS")).length, 1);
+    assert.equal(server.sentLines.at(-1).endsWith("LOGOUT"), true);
+  } finally {
+    await harness.stop();
+  }
+});
+
+test("refresh repairs holes and follows server flags and removals even with unreadOnly", async () => {
+  const server = createFakeServer({ uidNext: 4, messages: [
+    message({ uid: 1, subject: "missed", flags: ["\\Seen"] }),
+    message({ uid: 2, subject: "stored" }),
+    message({ uid: 3, subject: "other" }),
+  ] });
+  const harness = createHarness(server, { settings: { ...SETTINGS, unreadOnly: true } });
+  try {
+    harness.state.cursor = { uidValidity: 7, maxUid: 3 };
+    await harness.watcher.checkNow();
+    assert.deepEqual(harness.state.messages.map((entry) => entry.uid).sort(), [1, 2, 3]);
+    server.entries.find((entry) => entry.uid === 2).flags = ["\\Seen", "\\Flagged"];
+    server.entries = server.entries.filter((entry) => entry.uid !== 3);
+    server.deliver(message({ uid: 4, flags: ["\\Seen"], subject: "already read elsewhere" }));
+    await harness.watcher.checkNow();
+    assert.deepEqual(harness.state.messages.map((entry) => entry.uid).sort(), [1, 2, 4]);
+    assert.deepEqual(harness.state.messages.find((entry) => entry.uid === 2).flags, ["\\Seen", "\\Flagged"]);
+    assert.equal(harness.notifications.length, 0);
+    assert.equal(harness.state.pending.length, 0);
+    assert.equal(server.stores.length, 0);
+    const before = harness.state.messages.map((entry) => entry.key);
+    server.failFetch = true;
+    assert.equal((await harness.watcher.checkNow()).checked, false);
+    assert.deepEqual(harness.state.messages.map((entry) => entry.key), before);
   } finally {
     await harness.stop();
   }
@@ -134,7 +154,7 @@ test("the watcher never sends IDLE, DONE or a mailbox-changing command", async (
     const fetches = lines.filter((line) => line.includes("UID FETCH"));
     assert.ok(fetches.length >= 1, "the new mail was fetched");
     for (const line of fetches) {
-      assert.match(line, /BODY\.PEEK\[HEADER\.FIELDS/);
+      assert.match(line, /BODY\.PEEK\[HEADER\.FIELDS|\(UID FLAGS\)$/);
       assert.doesNotMatch(line, /[^.]BODY\[/, "a plain BODY[] fetch would set \\Seen");
     }
     for (const forbidden of ["IDLE", "DONE", "STORE", "APPEND", "COPY", "MOVE", "EXPUNGE", "CREATE", "DELETE"]) {
@@ -301,7 +321,7 @@ test("the envelope keeps the two headers that name its conversation, bounded", a
     assert.equal(envelope.references.at(-1), "<r14@example.com>", "the ids nearest the message are kept");
     // Reading those headers is still a peek: nothing was marked read on the way.
     for (const line of server.sentLines.filter((one) => one.includes("UID FETCH"))) {
-      assert.match(line, /BODY\.PEEK\[HEADER\.FIELDS/);
+      assert.match(line, /BODY\.PEEK\[HEADER\.FIELDS|\(UID FLAGS\)$/);
     }
   } finally {
     await harness.stop();

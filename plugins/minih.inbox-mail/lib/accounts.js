@@ -116,7 +116,19 @@ function adoptLegacy(root, instanceId, legacyState, providerId) {
   return target;
 }
 
+/** Persist only the recent envelopes; loaded historical pages stay in memory. */
+function persistedRoot(root) {
+  return {
+    ...root,
+    accounts: Object.fromEntries(Object.entries(root.accounts).map(([id, { search, ...state }]) => [id, {
+      ...state,
+      messages: state.messages.slice(0, store.MESSAGES_LIMIT),
+    }])),
+  };
+}
+
 module.exports = {
+  persistedRoot,
   FILE,
   LEGACY_FILE,
   ROOT_VERSION,

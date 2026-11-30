@@ -392,11 +392,8 @@ function createSession(transport, options = {}) {
     /**
      * One bounded `UID SEARCH` over the criteria an agent tool may name.
      *
-     * The polling path only ever asks "what is newer than this UID", which the
-     * cached envelope list already answers. A question that reaches past that
-     * window — "invoices since the first of the month" — can only be answered by
-     * the server, so this is the one search the plugin sends that is not a
-     * cursor walk.
+     * The polling path asks for all UIDs to reconcile the inbox; a tool can
+     * additionally ask the server for mail matching specific criteria.
      *
      * Every key maps to a standard `SEARCH` criterion (`FROM`, `SUBJECT`,
      * `SINCE`, `BEFORE`, `UNSEEN`, `FLAGGED`), so the server does the filtering
@@ -407,7 +404,7 @@ function createSession(transport, options = {}) {
      * @returns every matching UID, oldest first. Bounding the reply is the
      *   caller's job: the caller knows how many it intends to fetch.
      */
-    async searchBy({ from = "", subject = "", since = null, before = null, unseen = false, flagged = false } = {}) {
+    async searchBy({ from = "", subject = "", terms = [], beforeUid = null, since = null, before = null, unseen = false, flagged = false } = {}) {
       // A control character would end the command line early, so it becomes a
       // space before the value is quoted.
       const clean = (value) => String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim();
@@ -433,6 +430,11 @@ function createSession(transport, options = {}) {
       };
       addText("FROM", clean(from));
       addText("SUBJECT", clean(subject));
+      for (const term of terms) addText("TEXT", clean(term));
+      if (Number.isInteger(beforeUid)) {
+        if (beforeUid <= 1) return [];
+        keys.push(`UID 1:${beforeUid - 1}`);
+      }
       const sinceDate = imapDate(since);
       if (sinceDate) keys.push(`SINCE ${sinceDate}`);
       const beforeDate = imapDate(before);
@@ -516,11 +518,21 @@ function createSession(transport, options = {}) {
         .map((record) => record.item);
     },
 
+    /** Refresh only flags for cached messages, without downloading headers or previews. */
+    async fetchFlags(uids) {
+      if (!uids.length) return [];
+      const reply = await command(`UID FETCH ${uids.join(",")} (UID FLAGS)`);
+      const wanted = new Set(uids);
+      return reply.untagged
+        .filter((record) => record.kind === "fetch" && wanted.has(record.item.uid))
+        .map((record) => record.item);
+    },
+
     /**
      * The envelopes just below `beforeUid`, newest of those first in the reply.
      *
      * "Load older" walks backwards from the oldest message the panel already
-     * holds, so the search is `UID 1:<beforeUid - 1>` and only the highest
+     * holds, so the search is `UID SEARCH UID 1:<beforeUid - 1>` and only the highest
      * `limit` of that set is fetched: the messages furthest back in the mailbox
      * are the ones nobody is looking for, and a mailbox with 40 000 messages
      * must not become a 40 000-message fetch.
@@ -528,7 +540,7 @@ function createSession(transport, options = {}) {
     async fetchOlder({ beforeUid, limit = OLDER_LIMIT, timeoutMs } = {}) {
       if (!Number.isInteger(beforeUid) || beforeUid <= 1) return [];
       const ceiling = beforeUid - 1;
-      const reply = await command(`UID SEARCH 1:${ceiling}`);
+      const reply = await command(`UID SEARCH UID 1:${ceiling}`);
       const uids = reply.untagged
         .filter((record) => record.kind === "search")
         .flatMap((record) => record.uids)

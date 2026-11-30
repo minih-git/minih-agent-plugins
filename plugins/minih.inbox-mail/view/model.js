@@ -116,7 +116,7 @@ export function avatarColor(address) {
 /** Whether one message matches a search query: sender, subject, summary, address. */
 export function matchesQuery(message, query) {
   const needle = String(query ?? "").trim().toLowerCase();
-  if (!needle) return true;
+  if (!needle || message?.searchMatch === true) return true;
   const from = message?.from ?? {};
   const haystack = [
     from.name,
@@ -264,6 +264,10 @@ function threadsOfAccount(entries) {
   });
   for (const list of bySubject.values()) {
     if (list.length < 2) continue;
+    const originals = list.filter((index) => !SUBJECT_PREFIX.test(String(entries[index].subject ?? "")));
+    // A repeated original subject (birthday greetings, recurring reports) is not
+    // evidence of a conversation. Without an unambiguous root, use headers only.
+    if (originals.length > 1) continue;
     const linked = new Set(list.map((index) => find(index)).filter((root) => (sizes.get(root) ?? 0) > 1));
     if (linked.size > 1) continue;
     const [first, ...rest] = list;

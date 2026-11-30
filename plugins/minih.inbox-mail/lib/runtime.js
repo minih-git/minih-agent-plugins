@@ -598,6 +598,7 @@ function createRuntime(deps) {
         record.connectionKey = connectionKey;
         if (protocolChanged) {
           const state = accountStateOf(record.instanceId);
+          delete state.search;
           state.cursor = null;
           state.pop3 = { baselined: false, uidls: [], read: [] };
           log("info", `the protocol of ${instance.instanceId} changed; a fresh baseline follows`);
@@ -673,8 +674,7 @@ function createRuntime(deps) {
       // instead of offering a send button the host would refuse.
       canSend: sendBlockedReasonOf(record) === null,
       sendBlockedReason: sendBlockedReasonOf(record),
-      // The list is bounded per account; once it is full the panel stops offering
-      // "load older" and says the limit was reached.
+      // Number of envelopes currently loaded for browsing.
       messageCount: state.messages.length,
       provider: record.custom
         ? {
@@ -703,16 +703,19 @@ function createRuntime(deps) {
     };
   }
 
-  function messageViews() {
+  function messageViews({ query = "" } = {}) {
     const list = [];
     for (const record of accounts.values()) {
       const flagsSupported = record.protocol !== "pop3";
       const state = accountStateOf(record.instanceId);
-      for (const envelope of state.messages) {
+      const envelopes = query && record.protocol !== "pop3"
+        ? (state.search?.query === query ? state.search.messages : []) : state.messages;
+      for (const envelope of envelopes) {
         list.push({
           accountId: record.instanceId,
           accountLabel: record.label,
           flagsSupported,
+          searchMatch: Boolean(query && record.protocol !== "pop3"),
           key: envelope.key,
           uid: envelope.uid,
           from: envelope.from,
@@ -1004,18 +1007,21 @@ function createRuntime(deps) {
     refresh,
 
     /** Everything the panel renders in one answer. */
-    snapshot(locale) {
+    snapshot(locale, query = "") {
       const list = [...accounts.values()];
       return {
         accounts: list.map((record) => accountView(record, locale)),
         providers: providers.catalogue(locale),
         messages: messageViews(),
+        searchMessages: query ? messageViews({ query }) : [],
+        searchEnds: query ? list.filter((record) => {
+          const search = accountStateOf(record.instanceId).search;
+          return search?.query === query && search.atEnd;
+        }).map((record) => record.instanceId) : [],
         // What "open a message" has kept on this computer, so the panel can show it
         // and offer to empty it.
         cache: bodyCache.stats(),
-        // No account ceiling: the manifest declares no `max`, and the host keeps
-        // its own safety bound. What is bounded here is one account's list.
-        limits: { messagesPerAccount: store.MESSAGES_LIMIT },
+
         empty: list.length === 0,
       };
     },
@@ -1200,7 +1206,7 @@ function createRuntime(deps) {
             }
           } else {
             if (!record.watcher) throw coded("ACCOUNT_OFFLINE", "this mailbox is not connected yet");
-            const envelopes = [...state.messages];
+            const envelopes = [...state.messages, ...(state.search?.messages ?? [])];
             await record.watcher.withSession(async (session, box) => {
               // Refuse a stale list before changing anything on the server.
               for (const envelope of envelopes) requireCurrentEra(envelope, box);
@@ -1215,7 +1221,7 @@ function createRuntime(deps) {
                   throw coded("ACCOUNT_NOT_FOUND", "this mailbox changed during the operation");
                 }
                 const changed = new Set(batch);
-                for (const envelope of state.messages) {
+                for (const envelope of envelopes) {
                   if (changed.has(envelope.uid)) {
                     store.setFlags(state, envelope.key, store.applyFlag(envelope.flags, "seen"));
                   }
@@ -1287,39 +1293,43 @@ function createRuntime(deps) {
     /**
      * Walk back through one mailbox for the panel's "load older".
      *
-     * Bounded twice: the panel's list holds at most `store.MESSAGES_LIMIT`
-     * envelopes per account, and `limit` is what is left of that budget. Nothing
+     * Each request fetches one page, regardless of the persisted cache size. Nothing
      * is announced — this is browsing, not watching — and the cursor is untouched,
      * so the next poll still starts from the newest handled message.
      */
+    async search(input) {
+      const record = requireAccount(input?.accountId);
+      if (record.protocol === "pop3") throw coded("UNSUPPORTED", "POP3 has no server-side search");
+      const query = String(input?.query ?? "").trim();
+      if (!query || query.length > 300) throw coded("INVALID_ARGUMENT", "search text must contain 1–300 characters");
+      return requireWatcher(record).search({ query, append: input?.append === true });
+    },
+
     async loadOlder(input) {
       const record = requireAccount(input?.accountId);
       const state = accountStateOf(record.instanceId);
       if (!record.watcher) throw coded("ACCOUNT_OFFLINE", "this mailbox is not connected yet");
-      const remaining = store.MESSAGES_LIMIT - state.messages.length;
-      if (remaining <= 0) return { added: 0, reachedLimit: true, atEnd: false };
-      const limit = Math.min(OLDER_PAGE_SIZE, remaining);
+      const limit = OLDER_PAGE_SIZE;
       let added = 0;
       if (record.protocol === "pop3") {
         // The list is newest first, so its last entry is the oldest the panel
         // holds; POP3 counts "older" in maildrop order, which matches arrival.
-        const oldest = state.messages[state.messages.length - 1];
-        if (!oldest) return { added: 0, reachedLimit: false, atEnd: true };
+        const oldest = state.messages.reduce((oldest, entry) => !oldest || entry.uid < oldest.uid ? entry : oldest, null);
+        if (!oldest) return { added: 0, atEnd: true };
         const older = await record.watcher.loadOlder({ beforeKey: oldest.key, limit });
         added = older.length;
       } else {
         // Only the current era's envelopes can say where "older" starts: a UID
         // from a previous UIDVALIDITY names some other message now.
         const beforeUid = store.oldestUid(state, state.cursor?.uidValidity ?? null);
-        if (!beforeUid) return { added: 0, reachedLimit: false, atEnd: true };
-        const older = await record.watcher.loadOlder({ beforeUid, limit });
+        if (!beforeUid) return { added: 0, atEnd: true };
+        const older = await record.watcher.loadOlder({ beforeUid, uidValidity: state.cursor?.uidValidity, limit });
         added = older.length;
       }
       await deps.persist();
       return {
         added,
         atEnd: added === 0,
-        reachedLimit: state.messages.length >= store.MESSAGES_LIMIT,
       };
     },
 
