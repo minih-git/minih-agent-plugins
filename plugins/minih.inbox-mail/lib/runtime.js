@@ -126,6 +126,14 @@ function createRuntime(deps) {
    * no network request — and what makes a second open cost none either.
    */
   const bodyCache = deps.bodyCache;
+  /**
+   * The address book (`lib/contacts-service.js`).
+   *
+   * It is a dependency rather than something this file builds: the runtime's only
+   * interest in it is one line after a successful send, and the accessor below is what
+   * hands the same object to `main.js`, so there is one book and one owner.
+   */
+  const contacts = deps.contacts ?? null;
   let loaded = false;
 
   const accountStateOf = (instanceId) => accountsFile.accountState(root, instanceId);
@@ -974,6 +982,15 @@ function createRuntime(deps) {
     };
     if (record.sendTarget?.endpoint) request.endpoint = record.sendTarget.endpoint;
     const result = await host.mail.send(request);
+    // Only a delivery that actually happened fills the address book: this is the one
+    // place a contact is created without the user adding it, and it covers To, Cc and
+    // Bcc of a new message, a reply and a forward alike, because every send ends here.
+    // A failure above throws and records nothing, and a received message never
+    // reaches this line at all.
+    const addresses = [...built.envelope.to, ...built.envelope.cc, ...built.envelope.bcc];
+    await contacts?.recordSent(addresses);
+    // The Sent copy is filed after the book is written: a mailbox that refuses the
+    // APPEND must not cost the user the contact they just wrote to.
     const filed = await fileSentCopy(record, built.mime);
     return {
       accountId: record.instanceId,
@@ -1590,6 +1607,17 @@ function createRuntime(deps) {
         name: String(saved.name ?? ""),
         size: file.data.length,
       };
+    },
+
+    /**
+     * The address book, for the panel and the composer.
+     *
+     * It is not an account operation at all, so it is one accessor rather than seven
+     * methods on this object: the panel already speaks `inbox.*` channels, and giving
+     * each one a passthrough here would make this file the address book's owner.
+     */
+    get contacts() {
+      return contacts;
     },
 
     /** Open a provider's web mailbox in the user's own browser. */

@@ -8,6 +8,8 @@ const path = require("node:path");
 const accountsFile = require("./lib/accounts");
 const { createAgentTools } = require("./lib/agent-tools");
 const { createBodyCache, DIR_NAME: BODY_CACHE_DIR } = require("./lib/body-cache");
+const { createContactsStore, FILE: CONTACTS_FILE } = require("./lib/contacts");
+const { createContactsService } = require("./lib/contacts-service");
 const messages = require("./lib/messages");
 const providers = require("./lib/providers");
 const { normalizeSettings } = require("./lib/settings");
@@ -33,6 +35,13 @@ let runtime = null;
  * it keeps and for the two limits that bound it.
  */
 let bodyCache = null;
+/**
+ * The address book: its document (`lib/contacts.js`) and the service over it
+ * (`lib/contacts-service.js`). Two handles because the service also needs the
+ * mailbox state and the host, which this file owns.
+ */
+let contactsStore = null;
+let contacts = null;
 let subscriptions = [];
 /** The tools this plugin contributes to the agent, and their registration handle. */
 let agentTools = null;
@@ -74,6 +83,38 @@ async function readSettings() {
 
 async function dataPath(name) {
   return path.join(await host.plugin.getDataPath(), name);
+}
+
+/**
+ * The address book's one automatic import, fired once the stored mailbox is read.
+ *
+ * It cannot run at load: `readRoot` only parses the state file, and the envelopes a
+ * first import counts are written by the runtime's own poll. It cannot run on the
+ * first snapshot either, because a poll persists its envelopes as it fetches them: the
+ * first one holds only the first few. So the trigger waits until the stored envelope
+ * count stops growing between two snapshots — a poll that has finished — and then runs
+ * once. The panel's own poll is what calls this, and the store's flag is what makes it
+ * the only time.
+ */
+let importQueued = false;
+let lastEnvelopeCount = -1;
+function importContactsOnce() {
+  if (importQueued || !contacts?.needsFirstImport()) return;
+  if (!contacts.readyForFirstImport()) {
+    lastEnvelopeCount = -1;
+    return;
+  }
+  const count = contacts.storedEnvelopeCount();
+  if (count !== lastEnvelopeCount) {
+    // The mailbox is still being read: wait for the next snapshot, when the count is
+    // the same two times in a row.
+    lastEnvelopeCount = count;
+    return;
+  }
+  importQueued = true;
+  void contacts
+    .firstRunImport()
+    .catch((error) => log("warn", `could not start the address book: ${error?.message ?? error}`));
 }
 
 /** Read the accounts file. `null` means "this plugin has never run here". */
@@ -183,6 +224,10 @@ async function onPanelInvoke(channel, payload) {
     switch (String(channel)) {
       case "inbox.snapshot": {
         await refreshLocale();
+        // The first snapshot that arrives after a poll is what tells this plugin the
+        // mailbox has been read: the address book's one automatic import happens here,
+        // once, rather than at load when nothing was stored yet.
+        importContactsOnce();
         return { ok: true, snapshot: runtime.snapshot(locale, String(payload?.query ?? "").trim()) };
       }
       case "inbox.addAccount": {
@@ -236,6 +281,66 @@ async function onPanelInvoke(channel, payload) {
         await bodyCache.clear();
         return { ok: true, ...bodyCache.stats() };
       }
+      // The address book (0.11.0). Every one of these is one user click in the
+      // Contacts panel, and none of them reaches the network: the book is one file
+      // this plugin owns, and import/export go through the host's own file dialogs.
+      case "inbox.contacts": {
+        if (!contacts) throw coded("PLUGIN_NOT_LOADED", "the plugin is not loaded");
+        return { ok: true, ...contacts.snapshot(String(payload?.query ?? "")) };
+      }
+      case "inbox.contacts.suggest": {
+        if (!contacts) throw coded("PLUGIN_NOT_LOADED", "the plugin is not loaded");
+        const found = contacts.suggest(String(payload?.query ?? ""), 8);
+        // The composer needs what it expands: a group's addresses, resolved here so
+        // the panel never holds a group id it cannot turn into recipients.
+        return {
+          ok: true,
+          groups: found.groups.map((group) => ({ ...group, addresses: contacts.addressesOfGroup(group.id) })),
+          contacts: found.contacts,
+        };
+      }
+      case "inbox.contacts.save": {
+        if (!contacts) throw coded("PLUGIN_NOT_LOADED", "the plugin is not loaded");
+        return { ok: true, ...(await contacts.save(payload ?? {})) };
+      }
+      case "inbox.contacts.remove": {
+        if (!contacts) throw coded("PLUGIN_NOT_LOADED", "the plugin is not loaded");
+        return { ok: true, ...(await contacts.remove(payload?.id)) };
+      }
+      case "inbox.contacts.favorite": {
+        if (!contacts) throw coded("PLUGIN_NOT_LOADED", "the plugin is not loaded");
+        return { ok: true, ...(await contacts.setFavorite(payload?.id, payload?.favorite === true)) };
+      }
+      case "inbox.contacts.group": {
+        if (!contacts) throw coded("PLUGIN_NOT_LOADED", "the plugin is not loaded");
+        return { ok: true, ...(await contacts.addGroup(payload?.name, payload?.members)) };
+      }
+      case "inbox.contacts.groupRename": {
+        if (!contacts) throw coded("PLUGIN_NOT_LOADED", "the plugin is not loaded");
+        return { ok: true, ...(await contacts.renameGroup(payload?.id, payload?.name)) };
+      }
+      case "inbox.contacts.groupRemove": {
+        if (!contacts) throw coded("PLUGIN_NOT_LOADED", "the plugin is not loaded");
+        return { ok: true, ...(await contacts.removeGroup(payload?.id)) };
+      }
+      case "inbox.contacts.groupMembers": {
+        if (!contacts) throw coded("PLUGIN_NOT_LOADED", "the plugin is not loaded");
+        return { ok: true, ...(await contacts.setGroupMembers(payload?.id, payload?.members)) };
+      }
+      case "inbox.contacts.clearAuto": {
+        if (!contacts) throw coded("PLUGIN_NOT_LOADED", "the plugin is not loaded");
+        return { ok: true, ...(await contacts.clearAuto()) };
+      }
+      // An import is text the panel read from a file the user picked, and an export
+      // is one `fs.saveAs` the host's own dialog answers: neither takes a path.
+      case "inbox.contacts.import": {
+        if (!contacts) throw coded("PLUGIN_NOT_LOADED", "the plugin is not loaded");
+        return { ok: true, ...(await contacts.importText({ format: payload?.format, text: payload?.text })) };
+      }
+      case "inbox.contacts.export": {
+        if (!contacts) throw coded("PLUGIN_NOT_LOADED", "the plugin is not loaded");
+        return { ok: true, ...(await contacts.exportFile()) };
+      }
       default:
         throw coded("UNSUPPORTED", `unknown panel channel: ${String(channel)}`);
     }
@@ -268,11 +373,19 @@ async function onLoad() {
   // and reading it here is what lets the panel show its size straight away.
   bodyCache = createBodyCache({ dir: await dataPath(BODY_CACHE_DIR), log });
   await bodyCache.load();
+  // The address book lives in its own file, so a mailbox poll can never rewrite it.
+  // It is loaded before the runtime because a send already wants it, and it is read
+  // even when it is missing: the store records that it looked, which is what makes
+  // the first-run import happen exactly once.
+  contactsStore = createContactsStore({ file: await dataPath(CONTACTS_FILE), log });
+  await contactsStore.load();
+  contacts = createContactsService({ store: contactsStore, root, host, log });
 
   runtime = createRuntime({
     host,
     root,
     bodyCache,
+    contacts,
     log,
     locale: () => locale,
     text,
@@ -351,6 +464,11 @@ async function onUnload() {
   await bodyCache?.flush().catch(() => undefined);
   bodyCache = null;
   await writing;
+  // The address book is flushed like the mailbox state: a reload must not catch a
+  // write half way, and a book left behind would survive the plugin's own cleanup.
+  await contactsStore?.flush().catch(() => undefined);
+  contactsStore = null;
+  contacts = null;
   await agentTools?.unregister().catch(() => undefined);
   agentTools = null;
   host = null;

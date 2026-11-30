@@ -6,11 +6,17 @@ account setup or connection errors no longer create notification-centre entries;
 mail and account status remain visible in the panel. Existing notification history
 is not deleted.
 
-Since 0.6.0 it also hands the agent four tools — search mail, read one message,
-reply, and write — so a conversation, or an automation you set up in the app, can
-work through the mailbox for you. The plugin itself still calls no model: those
-tools are the only way mail leaves this computer for one, and
+Since 0.6.0 it also hands the agent tools — search mail, read one message, reply and
+write — so a conversation, or an automation you set up in the app, can work through
+the mailbox for you. Since 0.11.0 there is a fifth: look a person up in your address
+book. The plugin itself still calls no model: those tools are the only way mail
+leaves this computer for one, and
 [what each of them does](#reading-mail-from-the-agent) is written down below.
+
+Since 0.11.0 the plugin keeps an **address book** of its own — the people you write
+to, plus anyone you add or import — and the composer offers it as you type. See
+[Contacts](#contacts) below for what it collects, where it is stored, and how to
+import or export it.
 
 Since 0.5.0 the panel writes as well as reads: **write**, **reply**, **reply to
 all** and **forward**, with attachments picked from your disk, delivered by the app
@@ -310,7 +316,7 @@ mail cannot push the panel sideways.
 
 ## Reading mail from the agent
 
-Four tools, registered with `pi.agent.registerTool` and declared in the manifest so
+Five tools, registered with `pi.agent.registerTool` and declared in the manifest so
 that the install review shows exactly what they are:
 
 | Tool | Risk | What it does |
@@ -319,6 +325,7 @@ that the install review shows exactly what they are:
 | `mail_read_message` | `low` | One message's text: the same whole-message `BODY.PEEK` fetch that opening it in the panel uses, cut to 20,000 characters. Never marks it read. |
 | `mail_reply_message` | `high` | A threaded reply that quotes the original, sent through the app's SMTP session and filed in Sent. |
 | `mail_send_message` | `high` | A new message from one account, with the same sender lock and Sent copy. |
+| `mail_find_contacts` | `low` | Look a person up by name, by part of an address or by group name, and answer with at most 20 names and their addresses. A group answers with its members' addresses. Reads the address book and nothing else. |
 
 **Why the reads are `low` risk.** Desktop answers a low-risk call with `AllowOnce`
 and no card (`crates/host-core/src/permissions.rs`), and that is the only risk level
@@ -328,6 +335,13 @@ also a promise the tools keep: a read changes nothing. Neither one sends
 Opening a message in the panel still marks it read; asking the agent to read it does
 not. The two tools that send are `high` risk on purpose — the host puts a card in
 front of every call.
+
+`mail_find_contacts` is `low` risk for the same reason the two reads are: it changes
+nothing. It answers from the address book on this computer and never opens a mailbox
+connection, so an automation can ask it "who is Ann" without a card. It is also what
+keeps `mail_send_message` honest: that tool takes addresses and never resolves a name
+by itself, so a model that was told "mail Ann" calls the lookup first, reads the
+address, and sends to something it can see.
 
 **Where the agent search actually runs.** The plugin's own envelope store holds
 the browsing pages loaded in this run, with up to 200 envelopes restored from disk. A call that names a date
@@ -407,6 +421,66 @@ account is polled instead of connected:
   and nothing is written back to the mailbox.
 - A failure backs off 5 seconds doubling to five minutes, and a batch bigger than
   one session catches up a second later instead of waiting for the interval.
+
+## Contacts
+
+The address book is this plugin's own: one file (`contacts.json`) in its data folder,
+beside the mailbox state and never inside it, so a poll can never rewrite it. It is
+plain text, it never leaves this computer, and nothing about it is uploaded.
+
+**What gets in.** There are three ways and only three:
+
+1. **You add, edit or import someone.** The **Contacts** button in the top bar opens
+   the panel; **Add contact**, **Edit**, **Add to contacts** under a message's sender,
+   and **Import…** all end in the same book.
+2. **You send a message.** Every send the app actually delivered adds the addresses it
+   carried — To, Cc and Bcc — once each, and counts the send. A reply, a reply-all and a
+   forward count too, because they go out the same way. A send the server refused
+   records nothing.
+3. **The first time the plugin runs on this computer.** It looks once at the senders
+   already in the mailbox: someone who has written at least twice, and whose address is
+   not a robot's (`noreply`, `no-reply`, `donotreply`, `mailer-daemon`,
+   `notification…`, `bounce…`, `postmaster`), is kept. That import runs exactly once —
+   the file records that it happened, even when it kept nobody — so turning the plugin
+   on later never adds a second batch.
+
+**Receiving mail never adds anyone.** A message from a stranger stays a message. The
+book answers "who do I write to", and the two ways in that are not your own click are
+both about mail you sent.
+
+**The limits.** Collected contacts are capped at 1,000; when the book is full the entry
+you wrote to longest ago goes first. Anything you edit, add by hand or favourite is
+promoted to yours and is never evicted and never cleared. The whole book is capped at
+5,000. Names are cut at 120 characters, notes at 500, one contact holds at most 10
+addresses, and addresses are lower-cased so one person is one entry.
+
+**In the composer.** The To, Cc and Bcc fields suggest as you type — matching a name,
+an address, or a piece of either, case-insensitively — and the list ranks favourites
+first, then whom you write to most, then most recently used, eight rows at a time. A
+group appears too, and choosing it expands to its members. The keyboard is the one you
+already know: <kbd>↑</kbd> <kbd>↓</kbd> move, <kbd>Enter</kbd> or <kbd>Tab</kbd> takes
+the highlighted row, <kbd>Esc</kbd> closes the list. With nothing highlighted,
+<kbd>Enter</kbd> still commits what you typed, and pasting a comma-separated list still
+fills several chips at once. Expanding a group respects the same 50-recipient limit a
+send has always had.
+
+**In the panel.** Search, add, edit, delete (it asks first), favourite, and two
+shortcuts per person: **Write** opens the composer with their addresses, **Their mail**
+puts one of their addresses into the panel's own sender search. A group can be created,
+renamed, deleted and have its members edited, and **Write to the group** opens the
+composer with everyone in it. **Clear collected contacts** removes the automatic half
+and only that half — it asks first, and it never touches a contact you saved yourself.
+
+**Import and export.** Import reads a vCard (`.vcf`, 3.0 or 4.0 — folded lines,
+quoted-printable with its charset, several `EMAIL` lines, `NOTE`, and `CATEGORIES` as
+groups) or a CSV (Gmail's `E-mail 1 - Value` columns, Outlook's `E-mail Address`,
+quoted fields, a UTF-8 BOM, and a semicolon delimiter). It reads at most 5 MiB and 5,000
+entries, merges by address so importing the same file twice adds nothing, fills in a
+name only where the book has none, and reports how many were added, merged and skipped
+with the reason. Export writes one vCard 4.0 file — a person's groups travel as
+`CATEGORIES` — to exactly the path the app's save dialog returns. Neither one adds a
+permission: the import is text the panel already read from the file you picked, and the
+export goes through `fs.write`, which this plugin has always declared.
 
 ## What it reads, and what it keeps
 
@@ -553,15 +627,20 @@ archive.
 - Anything about an account's own settings inside this panel: the host owns that
   form, and from 1.10.0 it offers an edit entry per account (the connection code
   fills in the values, and the authorization code has to be entered again).
+- An address book shared with other apps: this one is the plugin's own file, and the
+  only ways in and out are the import and export buttons. There are no distribution
+  lists on a server either — a group here is a local list of people.
 - Outlook/Hotmail, which needs XOAUTH2 in the host.
 
-`minih.inbox-mail` 0.6.0 needs Minih-Agent-Desktop 1.11.0 or newer — the first
+`minih.inbox-mail` 0.11.0 needs Minih-Agent-Desktop 1.11.0 or newer — the first
 release with a per-instance mail endpoint (`userEndpoint` on a credential slot), the
 POP3 login behind `net.tcp.connect`, the `mail` sidebar icon, and a per-account
 proxy (`userProxy`). Sending needs the `mail.send` grant (the host dials, logs in and
 delivers) and `userSend` on the slot for an account with its own outgoing server;
 saving an attachment needs `fs.saveAs`, which writes the one path the user picks.
-The agent tools need `agent.tool.register`; agent tools predate 1.5.0, so they do not
-raise the app floor. The catalog in this repository still points at 0.5.1: publishing
+The agent tools — including `mail_find_contacts` — need `agent.tool.register`; agent
+tools predate 1.5.0, so they do not raise the app floor. The address book adds no
+permission of its own: it writes one JSON file in the plugin's data folder, imports
+text the panel read from the file you picked, and exports through `fs.saveAs`. The catalog in this repository still points at 0.5.1: publishing
 0.6.0 is a separate step that builds `packages/minih.inbox-mail-0.6.0.piplug` and
 regenerates `catalog.json` and the release history.

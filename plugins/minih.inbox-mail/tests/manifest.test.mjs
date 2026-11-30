@@ -32,13 +32,13 @@ const HOSTNAME = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
 const CONTRIB_ID = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
 const localized = (value) => Boolean(value && typeof value === "object" && value.en && value["zh-CN"]);
 
-test("the plugin is published as minih.inbox-mail 0.10.0, named Mail Assistant, versioned with its package", () => {
+test("the plugin is published as minih.inbox-mail 0.11.0, named Mail Assistant, versioned with its package", () => {
   assert.equal(manifest.schemaVersion, 1);
   assert.equal(manifest.id, "minih.inbox-mail", "the id is what installed users' data hangs off");
   assert.equal(manifest.name, "Mail Assistant");
   assert.equal(manifest.i18n.en.name, "Mail Assistant");
   assert.equal(manifest.i18n["zh-CN"].name, "邮件助手");
-  assert.equal(manifest.version, "0.10.0");
+  assert.equal(manifest.version, "0.11.0");
   assert.equal(manifest.version, pkg.version);
   assert.equal(manifest.main, "main.js");
   assert.ok(exists(manifest.main), "the entry point must be in the tree");
@@ -235,7 +235,7 @@ test("the Inbox panel is one sidebar view with a localized title and a real entr
 
 test("the agent tools it registers are the ones the manifest declares", () => {
   // Registration is what exposes a tool to the model; the manifest is what the
-  // install review shows. They are the same four tools, with the same risk, or a
+  // install review shows. They are the same five tools, with the same risk, or a
   // user approves something other than what runs.
   const declared = manifest.contributes.agentTools;
   assert.ok(Array.isArray(declared) && declared.length > 0);
@@ -245,7 +245,7 @@ test("the agent tools it registers are the ones the manifest declares", () => {
   );
   assert.deepEqual(
     declared.map((tool) => tool.name),
-    ["mail_list_messages", "mail_read_message", "mail_reply_message", "mail_send_message"],
+    ["mail_list_messages", "mail_read_message", "mail_reply_message", "mail_send_message", "mail_find_contacts"],
   );
   // Reading mail changes nothing in the mailbox, which is what makes the host's
   // low-risk path (`AllowOnce`, no card) honest — and what lets an automation run
@@ -253,7 +253,7 @@ test("the agent tools it registers are the ones the manifest declares", () => {
   // always takes the approval path.
   assert.deepEqual(
     declared.filter((tool) => tool.risk === "low").map((tool) => tool.name),
-    ["mail_list_messages", "mail_read_message"],
+    ["mail_list_messages", "mail_read_message", "mail_find_contacts"],
   );
   assert.deepEqual(
     declared.filter((tool) => tool.risk === "high").map((tool) => tool.name),
@@ -397,7 +397,7 @@ test("the safety notes describe the panel honestly, in both languages", () => {
   // 0.6.0 adds tools, so what replaces that sentence has to say what does.
   assert.doesNotMatch(en, /No model is called at any point/);
   assert.match(en, /nothing is sent to an AI provider on a timer, on arrival or from a rule/);
-  assert.match(en, /It does give the agent four tools, and those are the only way mail leaves this computer for a model/);
+  assert.match(en, /It does give the agent five tools, and those are the only way mail leaves this computer for a model/);
   assert.match(en, /`mail_list_messages` and `mail_read_message` are declared low risk/);
   assert.match(en, /without a per-call card/);
   assert.match(en, /at most 50 envelopes per call/);

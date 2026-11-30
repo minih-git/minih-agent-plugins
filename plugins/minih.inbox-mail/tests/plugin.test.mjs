@@ -2380,7 +2380,7 @@ test("a POP3 attachment is taken out of the one message the server may RETR", as
  * registered, what a search actually puts on the wire, and that a read performed
  * for the model leaves `\\Seen` exactly as it was.
  */
-test("the plugin registers four agent tools at load, and withdraws them at unload", async () => {
+test("the plugin registers five agent tools at load, and withdraws them at unload", async () => {
   const server = createFakeServer({ uidNext: 1 });
   const host = fakeHost({ instances: [oneAccount()], servers: { "mailbox#acc_1": server } });
   const plugin = await loadWith(host);
@@ -2390,6 +2390,7 @@ test("the plugin registers four agent tools at load, and withdraws them at unloa
       "mail_read_message",
       "mail_reply_message",
       "mail_send_message",
+      "mail_find_contacts",
     ]);
     // The two reads are what a scheduled run may use while nobody is watching;
     // the two sends always take the host's approval card.
@@ -2397,6 +2398,7 @@ test("the plugin registers four agent tools at load, and withdraws them at unloa
     assert.equal(host.state.tools.get("mail_read_message").risk, "low");
     assert.equal(host.state.tools.get("mail_reply_message").risk, "high");
     assert.equal(host.state.tools.get("mail_send_message").risk, "high");
+    assert.equal(host.state.tools.get("mail_find_contacts").risk, "low");
   } finally {
     await plugin.onUnload();
     assert.equal(host.state.tools.size, 0, "an unload must not leave a tool registered");
@@ -3517,6 +3519,242 @@ test("a POP3 message with an inline image shows it too", async () => {
     assert.equal(opened.ok, true);
     assert.match(opened.message.html, /data:image\/png;base64,QUJD/);
     assert.deepEqual(opened.message.attachments, []);
+  } finally {
+    await plugin.onUnload();
+    rmSync(host.dataPath, { recursive: true, force: true });
+  }
+});
+
+/**
+ * The address book, through the panel channels and one real send.
+ *
+ * These cases go through `onPanelInvoke` and `pi.mail.send` exactly as the panel does,
+ * because the promise made to the user — "the people you write to are collected, and
+ * a received message never adds anyone" — is a fact about that path, not about a store
+ * method.
+ */
+test("a send through the panel remembers the addresses it carried", async () => {
+  const server = serverWithSent();
+  const host = fakeHost({ instances: [oneAccount("owner@qq.com")], servers: { "mailbox#acc_1": server } });
+  const plugin = await loadWith(host);
+  try {
+    await waitForPolls(host);
+    const sent = await panel(plugin, "inbox.send", {
+      accountId: "acc_1",
+      to: ["ann@example.com"],
+      cc: ["Cara@Example.com"],
+      bcc: ["blind@example.com"],
+      subject: "hello",
+      text: "hi",
+    });
+    assert.equal(sent.ok, true);
+    const book = await panel(plugin, "inbox.contacts", {});
+    assert.equal(book.ok, true);
+    assert.deepEqual(
+      book.book.contacts.map((contact) => contact.emails[0]).sort(),
+      ["ann@example.com", "blind@example.com", "cara@example.com"],
+    );
+    // The two copies of the address are one entry, counted once per message.
+    assert.equal(book.book.contacts.find((contact) => contact.emails[0] === "cara@example.com").sentCount, 1);
+    assert.equal(book.book.contacts.every((contact) => contact.source === "auto"), true);
+  } finally {
+    await plugin.onUnload();
+    rmSync(host.dataPath, { recursive: true, force: true });
+  }
+});
+
+test("a refused send adds nobody, and a received message adds nobody either", async () => {
+  const server = createFakeServer({
+    uidNext: 2,
+    messages: [
+      {
+        uid: 1,
+        from: { name: "Stranger", address: "stranger@example.com" },
+        to: [{ name: "", address: "owner@qq.com" }],
+        subject: "hello",
+        messageId: "<one@example.com>",
+        date: "14-Nov-2026 10:00:00 +0800",
+      },
+    ],
+  });
+  const host = fakeHost({ instances: [oneAccount("owner@qq.com")], servers: { "mailbox#acc_1": server } });
+  // The host refuses the delivery, which is the only path that must record nothing.
+  host.state.sendError = Object.assign(new Error("the server refused"), { code: "SMTP_FAILED" });
+  const plugin = await loadWith(host);
+  try {
+    await waitForPolls(host);
+    const refused = await panel(plugin, "inbox.send", {
+      accountId: "acc_1",
+      to: ["ann@example.com"],
+      subject: "hello",
+      text: "hi",
+    });
+    assert.equal(refused.ok, false, "the host refused the send");
+    const book = await panel(plugin, "inbox.contacts", {});
+    assert.deepEqual(book.book.contacts, [], "a refused send records nothing, and mail that arrived records nothing");
+  } finally {
+    await plugin.onUnload();
+    rmSync(host.dataPath, { recursive: true, force: true });
+  }
+});
+
+test("the first run collects the correspondents already in the mailbox, once", async () => {
+  const imap = createFakeServer({
+    uidNext: 4,
+    messages: [
+      message({ uid: 1, from: { name: "Ann", address: "ann@example.com" }, messageId: "<a1@example.com>" }),
+      message({ uid: 2, from: { name: "Ann", address: "ann@example.com" }, messageId: "<a2@example.com>" }),
+      message({ uid: 3, from: { name: "Robot", address: "noreply@example.com" }, messageId: "<r1@example.com>" }),
+      message({ uid: 4, from: { name: "Robot", address: "noreply@example.com" }, messageId: "<r2@example.com>" }),
+    ],
+  });
+  const host = fakeHost({ instances: [oneAccount("owner@qq.com")], servers: { "mailbox#acc_1": imap } });
+  const plugin = await loadWith(host);
+  try {
+    await waitForPolls(host);
+    // The import waits for a snapshot after the mailbox has been read, and the panel polls: each call is one more chance to run it once.
+    await waitFor(
+      async () => {
+        await panel(plugin, "inbox.snapshot", {});
+        return (await panel(plugin, "inbox.contacts", {})).book.contacts.length > 0;
+      },
+      { label: "the first-run import", timeout: 20000 },
+    );
+    const book = await panel(plugin, "inbox.contacts", {});
+    assert.equal(book.book.autoImportDone, true);
+    // Ann wrote twice and is kept; the robot address wrote twice too and is not.
+    assert.deepEqual(book.book.contacts.map((contact) => contact.emails[0]), ["ann@example.com"]);
+    assert.equal(book.book.contacts[0].name, "Ann");
+    assert.equal(book.book.contacts[0].source, "auto");
+    // Loading again must not add a second batch.
+    const before = book.book.contacts.length;
+    await plugin.onUnload();
+    globalThis.pi = host.pi;
+    await plugin.onLoad();
+    await panel(plugin, "inbox.snapshot", {});
+    const again = await panel(plugin, "inbox.contacts", {});
+    assert.equal(again.book.contacts.length, before, "the import never runs twice");
+    assert.equal(again.book.autoImportDone, true);
+  } finally {
+    await plugin.onUnload();
+    rmSync(host.dataPath, { recursive: true, force: true });
+  }
+});
+
+test("the panel adds, edits, favourites and removes a contact, and asks nothing of the mailbox", async () => {
+  const server = createFakeServer({ uidNext: 1 });
+  const host = fakeHost({ instances: [oneAccount("owner@qq.com")], servers: { "mailbox#acc_1": server } });
+  const plugin = await loadWith(host);
+  try {
+    const saved = await panel(plugin, "inbox.contacts.save", { name: "Ann", emails: ["ann@example.com"] });
+    assert.equal(saved.ok, true);
+    assert.equal(saved.created, true);
+    const id = saved.contact.id;
+    const renamed = await panel(plugin, "inbox.contacts.save", {
+      id,
+      name: "Ann Lee",
+      emails: ["ann@example.com", "ann@work.example"],
+      note: "board",
+    });
+    assert.equal(renamed.contact.name, "Ann Lee");
+    assert.deepEqual(renamed.contact.emails, ["ann@example.com", "ann@work.example"]);
+    const starred = await panel(plugin, "inbox.contacts.favorite", { id, favorite: true });
+    assert.equal(starred.contact.favorite, true);
+    // The suggestion the composer asks for answers with the address, not the name.
+    const suggested = await panel(plugin, "inbox.contacts.suggest", { query: "ann" });
+    assert.deepEqual(suggested.contacts[0].emails, ["ann@example.com", "ann@work.example"]);
+    const removed = await panel(plugin, "inbox.contacts.remove", { id });
+    assert.equal(removed.removed, id);
+    assert.deepEqual((await panel(plugin, "inbox.contacts", {})).book.contacts, []);
+    // The mailbox never saw any of it.
+    assert.equal(server.appends.length, 0);
+  } finally {
+    await plugin.onUnload();
+    rmSync(host.dataPath, { recursive: true, force: true });
+  }
+});
+
+test("a group is created, expanded for the composer, and removed from the panel", async () => {
+  const server = createFakeServer({ uidNext: 1 });
+  const host = fakeHost({ instances: [oneAccount("owner@qq.com")], servers: { "mailbox#acc_1": server } });
+  const plugin = await loadWith(host);
+  try {
+    await panel(plugin, "inbox.contacts.save", { name: "Ann", emails: ["ann@example.com"] });
+    await panel(plugin, "inbox.contacts.save", { name: "Bob", emails: ["bob@example.com"] });
+    const group = await panel(plugin, "inbox.contacts.group", {
+      name: "Team",
+      members: ["ann@example.com", "bob@example.com"],
+    });
+    assert.equal(group.ok, true);
+    // The composer's channel resolves the addresses, so a chosen group expands into
+    // chips without a second request.
+    const suggested = await panel(plugin, "inbox.contacts.suggest", { query: "team" });
+    assert.deepEqual(suggested.groups[0].addresses, ["ann@example.com", "bob@example.com"]);
+    const renamed = await panel(plugin, "inbox.contacts.groupRename", { id: group.group.id, name: "Team A" });
+    assert.equal(renamed.group.name, "Team A");
+    await panel(plugin, "inbox.contacts.groupRemove", { id: group.group.id });
+    assert.deepEqual((await panel(plugin, "inbox.contacts", {})).book.groups, []);
+    // The contacts stay: a group is a view, not the storage of its members.
+    assert.equal((await panel(plugin, "inbox.contacts", {})).book.contacts.length, 2);
+  } finally {
+    await plugin.onUnload();
+    rmSync(host.dataPath, { recursive: true, force: true });
+  }
+});
+
+test("an import and an export from the panel use the file the user chose", async () => {
+  const server = createFakeServer({ uidNext: 1 });
+  const host = fakeHost({ instances: [oneAccount("owner@qq.com")], servers: { "mailbox#acc_1": server } });
+  const plugin = await loadWith(host);
+  try {
+    const text = [
+      "BEGIN:VCARD",
+      "VERSION:4.0",
+      "FN:Ann",
+      "EMAIL:ann@example.com",
+      "END:VCARD",
+      "BEGIN:VCARD",
+      "VERSION:4.0",
+      "FN:Bob",
+      "EMAIL:bob@example.com",
+      "END:VCARD",
+    ].join("\r\n");
+    const imported = await panel(plugin, "inbox.contacts.import", { format: "vcard", text });
+    assert.equal(imported.ok, true);
+    assert.equal(imported.added, 2);
+    // The import read the text the panel handed it; no dialog was opened for it.
+    assert.equal(host.state.saves.length, 0, "an import opens no dialog");
+    const exported = await panel(plugin, "inbox.contacts.export", {});
+    assert.equal(exported.ok, true);
+    assert.equal(exported.cancelled, false);
+    assert.equal(host.state.saves.length, 1, "exactly one save dialog, for the export");
+    assert.match(host.state.saves[0].bytes.toString("utf8"), /FN:Ann/);
+    assert.equal(host.state.saves[0].mimeType, "text/vcard");
+  } finally {
+    await plugin.onUnload();
+    rmSync(host.dataPath, { recursive: true, force: true });
+  }
+});
+
+test("clearing the collected half leaves the contacts the user saved", async () => {
+  const server = createFakeServer({ uidNext: 1 });
+  const host = fakeHost({ instances: [oneAccount("owner@qq.com")], servers: { "mailbox#acc_1": server } });
+  const plugin = await loadWith(host);
+  try {
+    await panel(plugin, "inbox.contacts.save", { name: "Kept", emails: ["kept@example.com"] });
+    // A send collects the other one.
+    await panel(plugin, "inbox.send", {
+      accountId: "acc_1",
+      to: ["collected@example.com"],
+      subject: "hi",
+      text: "there",
+    });
+    const before = await panel(plugin, "inbox.contacts", {});
+    assert.equal(before.book.stats.auto, 1);
+    const cleared = await panel(plugin, "inbox.contacts.clearAuto", {});
+    assert.equal(cleared.removed, 1);
+    const after = await panel(plugin, "inbox.contacts", {});
+    assert.deepEqual(after.book.contacts.map((contact) => contact.emails[0]), ["kept@example.com"]);
   } finally {
     await plugin.onUnload();
     rmSync(host.dataPath, { recursive: true, force: true });

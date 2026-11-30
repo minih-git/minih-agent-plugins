@@ -450,7 +450,9 @@ test("a reply is sent from the mailbox that received the message, never from ano
   assert.match(composeSource, /state\.accountId = \(wanted \?\? fallback\)\?\.instanceId \?\? "";/);
   // And an account that cannot send keeps the composer open with the reason, with
   // Send disabled rather than hidden.
-  assert.match(composeSource, /sendButton\.disabled = state\.sending \|\| over \|\| !account\?\.canSend;/);
+  // Send is refused for the reasons a send can fail on: in flight, too heavy, over
+  // the recipient limit, or from a mailbox that cannot send.
+  assert.match(composeSource, /sendButton\.disabled = state\.sending \|\| over \|\| tooMany \|\| !account\?\.canSend;/);
 });
 
 test("an attachment is named by its part in the panel, not by its row", () => {
@@ -653,4 +655,47 @@ test("an inline image is the only data: URL that reaches the frame, and it is ne
   // The frame's CSP is what allows it at all, in both variants.
   assert.match(frameCsp(false), /img-src data:/);
   assert.match(frameCsp(true), /img-src data:/);
+});
+
+/**
+ * The address book's surface, asserted without a browser.
+ *
+ * A panel wired wrong is a panel that fails on the first click, and none of that needs
+ * a document to notice: the entry exists, the layer is a dialog, the keyboard reaches
+ * it, and the stylesheet has the rules the layout depends on.
+ */
+test("the Contacts panel is its own module, drawn into its own dialog", () => {
+  assert.ok(statSync(join(root, "view/contacts.js"), { throwIfNoEntry: false })?.isFile());
+  assert.match(indexSource, /id="btn-contacts"/);
+  assert.match(
+    indexSource,
+    /<div class="contacts-backdrop is-hidden" id="contacts" role="dialog" aria-modal="true" aria-labelledby="contacts-title">/,
+  );
+  assert.match(appSource, /import \{ createContactsPanel \} from "\.\/contacts\.js";/);
+  assert.match(appSource, /contactsPanel = createContactsPanel\(nodes\.contactsLayer,/);
+  assert.match(appSource, /nodes\.contactsButton\.addEventListener\("click", \(\) => void contactsPanel\?\.open\(\)\);/);
+  // The panel is modal: while it is open every key belongs to it, like the composer.
+  assert.match(appSource, /if \(contactsPanel\?\.isOpen\) \{\n\s+contactsPanel\.handleKey\(event\);/);
+  // A locale change reaches it, and does not throw away a half-filled form.
+  assert.match(appSource, /contactsPanel\?\.relabel\(\);/);
+  const contactsSource = readFileSync(join(root, "view/contacts.js"), "utf8");
+  // Import reads the file the user picked; the plugin never receives a path.
+  assert.match(contactsSource, /accept: "\.vcf,\.csv"/);
+  assert.match(contactsSource, /await file\.arrayBuffer\(\)/);
+  assert.match(contactsSource, /call\("inbox\.contacts\.import", \{ format, text \}\)/);
+  // Every destructive action asks in the panel's own card, never `window.confirm`.
+  assert.doesNotMatch(contactsSource, /window\.confirm\(/);
+  assert.match(contactsSource, /clearAutoBody/);
+  assert.match(contactsSource, /removeBody|removeGroupBody/);
+});
+
+test("the address suggestions are positioned under the input, not under the chips", () => {
+  assert.match(styleSource, /^\.chip-input-wrap \{[^}]*position: relative;/m);
+  assert.match(styleSource, /^\.chip-suggest \{[^}]*position: absolute;/m);
+  // The list can never cover the whole composer: it scrolls inside a height cap.
+  assert.match(styleSource, /^\.chip-suggest \{[^}]*max-height: 260px;/m);
+  assert.match(styleSource, /chip-suggest-row\.is-active/);
+  // The book's sheet has a narrow-screen rule of its own, like the composer's.
+  assert.match(styleSource, /^\.contacts-card \{[^}]*width: min\(760px, 100%\);/m);
+  assert.match(styleSource, /@media \(max-width: 699px\) \{[\s\S]*\.contacts-card \{[\s\S]*?width: 100%;/);
 });

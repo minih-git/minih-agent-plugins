@@ -1546,6 +1546,77 @@ input {
   line-height: 1.5;
 }
 
+/**
+ * The address suggestions under a recipient field.
+ *
+ * Positioned against `chip-input-wrap` rather than the field, so the list hangs
+ * under the input being typed in and not under the chips above it. The height cap
+ * with a scroll is what keeps eight long addresses from covering the message.
+ */
+.chip-input-wrap {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 120px;
+}
+
+.chip-suggest {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  min-width: 240px;
+  max-width: min(420px, 100%);
+  max-height: 260px;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32);
+}
+
+.chip-suggest-row {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.chip-suggest-row:hover,
+.chip-suggest-row.is-active {
+  background: var(--bg-hover);
+}
+
+/* The two lines of one row: name first, address or size under it, each clipped on
+ * its own line so a long address cannot push the name aside. */
+.chip-suggest-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.chip-suggest-title {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chip-suggest-sub {
+  overflow: hidden;
+  color: var(--ink-faint);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Recipient chips: one row that wraps, with the input at the end. */
 .chip-field {
   display: flex;
@@ -1842,5 +1913,325 @@ input {
 
   .compose-hint {
     margin-left: 54px;
+  }
+}
+
+/* The "add to contacts" line under a message's sender: a quiet button, not a chip,
+ * because it changes the address book and not this message. */
+.reader-add-contact {
+  margin-top: 2px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+/**
+ * The address book: a sheet over the panel, the same shape the composer takes.
+ *
+ * It is a dialog, so it covers the panel and takes the keyboard; the list inside it
+ * scrolls rather than the page, which keeps the toolbar and the search box where the
+ * user left them while they scroll a thousand contacts.
+ */
+.contacts-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(8, 10, 14, 0.48);
+}
+
+.contacts-card {
+  display: flex;
+  flex-direction: column;
+  width: min(760px, 100%);
+  max-height: min(820px, 100%);
+  gap: 8px;
+  padding: 16px 18px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--bg-panel);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.35);
+}
+
+.contacts-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.contacts-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.contacts-head-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.contacts-summary {
+  color: var(--ink-faint);
+  font-size: 11.5px;
+}
+
+.contacts-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.contacts-search {
+  flex: 1;
+  min-width: 160px;
+  padding: 5px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-raised);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.contacts-spacer {
+  flex: 1;
+}
+
+.contacts-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 11.5px;
+}
+
+.contacts-notice {
+  margin: 0;
+  color: var(--ink-dim);
+  font-size: 11.5px;
+}
+
+.contacts-body {
+  flex: 1;
+  min-height: 120px;
+  overflow-y: auto;
+}
+
+.contacts-section {
+  margin: 10px 0 4px;
+  color: var(--ink-faint);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.contact-list,
+.group-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.contact-row,
+.group-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+}
+
+.contact-row:hover,
+.group-row:hover {
+  border-color: var(--line);
+  background: var(--bg-hover);
+}
+
+.contact-main {
+  min-width: 0;
+}
+
+.contact-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.contact-name {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.contact-star-on {
+  color: var(--accent);
+  font-size: 11px;
+}
+
+.contact-tag {
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--ink-dim);
+  font-size: 10px;
+}
+
+.contact-addresses,
+.contact-note {
+  overflow: hidden;
+  color: var(--ink-dim);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+}
+
+.contact-note {
+  color: var(--ink-faint);
+  white-space: pre-wrap;
+}
+
+.contact-groups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.contact-group-chip {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-raised);
+  color: var(--ink-faint);
+  font-size: 10.5px;
+}
+
+.contact-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 2px;
+}
+
+.contacts-empty,
+.draft-empty {
+  margin: 8px 0;
+  color: var(--ink-faint);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+/* The form a contact or a group is edited in: an inline card above the list, so the
+ * list stays visible while a name is typed. */
+.contacts-draft,
+.contacts-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-raised);
+}
+
+.draft-title,
+.contacts-confirm-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.contacts-confirm-body {
+  margin: 0;
+  color: var(--ink-dim);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.draft-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.draft-label {
+  color: var(--ink-faint);
+  font-size: 11px;
+}
+
+.draft-name,
+.draft-emails,
+.draft-note {
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.draft-note {
+  resize: vertical;
+}
+
+.draft-check,
+.draft-member {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-dim);
+  font-size: 12px;
+}
+
+.draft-members {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.draft-member-address {
+  color: var(--ink-faint);
+  font-size: 11px;
+}
+
+.draft-actions,
+.contacts-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+@media (max-width: 699px) {
+  /* A phone-sized panel gives the book the whole surface, like the composer. */
+  .contacts-backdrop {
+    align-items: stretch;
+    justify-content: stretch;
+    padding: 0;
+  }
+
+  .contacts-card {
+    width: 100%;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .contact-row,
+  .group-row {
+    flex-direction: column;
   }
 }

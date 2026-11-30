@@ -40,6 +40,7 @@ import { bindFrame } from "./frame.js";
 import { linkDisguise, parseMailto } from "./links.js";
 import { prepareBody } from "./sanitize.js";
 import { createComposer } from "./compose.js";
+import { createContactsPanel } from "./contacts.js";
 import { codeText, strings } from "./strings.js";
 
 const POLL_MS = 5000;
@@ -99,6 +100,8 @@ let noticeTimer = null;
 let searchTimer = null;
 /** The composer, created once in `wire()`. */
 let composer = null;
+/** The address book, created once in `wire()` beside the composer. */
+let contactsPanel = null;
 
 const nodes = {
   app: document.getElementById("app"),
@@ -107,6 +110,8 @@ const nodes = {
   sidebar: document.getElementById("btn-sidebar"),
   banner: document.getElementById("banner"),
   compose: document.getElementById("btn-compose"),
+  contactsButton: document.getElementById("btn-contacts"),
+  contactsLayer: document.getElementById("contacts"),
   composeLayer: document.getElementById("compose"),
   readAll: document.getElementById("btn-read-all"),
   check: document.getElementById("btn-check"),
@@ -299,6 +304,9 @@ function applyAppearance(appearance) {
   // The composer is a second surface with its own sentence per control; a locale
   // change has to reach it too, without dropping the half-written message.
   composer?.relabel();
+  // The address book is the third surface: its labels and its open form follow the
+  // locale the same way, and a half-filled contact form is not thrown away.
+  contactsPanel?.relabel();
 }
 
 async function loadAppearance() {
@@ -369,6 +377,9 @@ function renderStatic() {
   nodes.compose.textContent = table.compose.newMessage;
   nodes.compose.title = table.composeHint;
   nodes.compose.setAttribute("aria-label", table.composeHint);
+  nodes.contactsButton.textContent = table.contacts.open;
+  nodes.contactsButton.title = table.contacts.openHint;
+  nodes.contactsButton.setAttribute("aria-label", table.contacts.openHint);
   nodes.add.textContent = table.add;
   nodes.accountsTitle.textContent = table.accounts;
   nodes.accountsHint.textContent = table.accountsHint(state.snapshot?.accounts.length ?? 0);
@@ -926,6 +937,18 @@ function renderMessage(reader) {
       { class: "people-main" },
       el("div", { class: "people-name", text: senderName }),
       el("div", { class: "people-address", text: message.from?.address ?? "" }),
+      // Since 0.11.0 the reader can keep the person who wrote to them. It is one
+      // click and one address: the book is otherwise filled by the mail the user
+      // sends, and a correspondent they never reply to would never get there.
+      message.from?.address
+        ? el("button", {
+            type: "button",
+            class: "btn btn-quiet reader-add-contact",
+            text: table.contacts.addContact,
+            title: table.contacts.addContactHint,
+            onClick: () => void addSenderToContacts(message),
+          })
+        : null,
     ),
   );
 
@@ -1022,6 +1045,28 @@ function renderMessage(reader) {
   }
 
   nodes.readerExtras.replaceChildren(...extras(message));
+}
+
+/**
+ * Keep the person who wrote this message.
+ *
+ * One click, one address: the name the message carried becomes the contact's name,
+ * and the store decides whether that person is already in the book. The line says
+ * what happened, because the book itself is behind a panel the user is not on.
+ */
+async function addSenderToContacts(message) {
+  const address = String(message?.from?.address ?? "").trim();
+  if (!address) return;
+  const table = t();
+  try {
+    const result = await call("inbox.contacts.save", {
+      name: String(message?.from?.name ?? "").trim(),
+      emails: [address],
+    });
+    setNotice(result.created ? table.contacts.added(address) : table.contacts.merged(address));
+  } catch (error) {
+    setBanner(describe(error, table.contacts.failed), true);
+  }
 }
 
 function recipientLine(summary) {
@@ -1684,6 +1729,12 @@ function handleKey(event) {
     composer.handleKey(event);
     return;
   }
+  // The address book is modal too: while it is open, Escape belongs to it and a `c`
+  // typed into a contact's name must not open the composer behind it.
+  if (contactsPanel?.isOpen) {
+    contactsPanel.handleKey(event);
+    return;
+  }
   const action = keyboardAction(event, { inField: inField(event.target) });
   if (!action) return;
   const table = t();
@@ -1793,7 +1844,39 @@ function wire() {
     localeFor: () => state.locale,
     onSend: (payload) => call("inbox.send", payload),
     onClosed: onComposerClosed,
+    // The address book answers as the user types. A refused call rejects, and the
+    // composer treats that as "no suggestions": typing an address must keep working
+    // on an app whose bridge is older than this panel.
+    suggest: async (query) => {
+      const result = await call("inbox.contacts.suggest", { query });
+      return { contacts: result.contacts ?? [], groups: result.groups ?? [] };
+    },
   });
+  // The address book: one panel, created once, opened from the topbar. "Write" hands
+  // the addresses to the composer, and "their mail" puts one address into the same
+  // search box the panel already has — neither is a second way to read mail.
+  contactsPanel = createContactsPanel(nodes.contactsLayer, {
+    stringsFor: t,
+    localeFor: () => state.locale,
+    call,
+    onCompose: (addresses) => {
+      const accounts = composerAccounts();
+      const preferred = state.accountId === "all" ? "" : state.accountId;
+      composer.open({
+        mode: "new",
+        accounts,
+        accountId: preferred,
+        to: (addresses ?? []).map((address) => ({ name: "", address })),
+      });
+    },
+    onSearch: (address) => {
+      if (!address) return;
+      nodes.search.value = address;
+      scheduleSearch(address);
+      nodes.search.focus();
+    },
+  });
+  nodes.contactsButton.addEventListener("click", () => void contactsPanel?.open());
   nodes.older.addEventListener("click", () => void loadOlder());
   nodes.groups.addEventListener("scroll", () => {
     const { scrollTop, scrollHeight, clientHeight } = nodes.groups;

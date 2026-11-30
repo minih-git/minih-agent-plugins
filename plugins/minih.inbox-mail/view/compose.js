@@ -20,6 +20,7 @@
  * asks before throwing away work.
  */
 
+import { addressesOf, buildSuggestions, suggestKeyAction, SUGGEST_LIMIT } from "./contacts-suggest.js";
 import { chipLabel, formatBytes, isValidAddress, parseRecipientInput, totalBytes } from "./model.js";
 import { codeText } from "./strings.js";
 
@@ -27,6 +28,13 @@ import { codeText } from "./strings.js";
 export const ATTACHMENT_LIMIT = 25 * 1024 * 1024;
 /** How the limit reads in a sentence. */
 const LIMIT_LABEL = "25 MiB";
+/**
+ * The most recipients one message may name, which the host also enforces.
+ *
+ * A group expansion can cross it in one click, so the composer says so before the
+ * send instead of leaving the refusal to the server round trip.
+ */
+const MAX_RECIPIENTS = 50;
 
 /**
  * base64 of one file's bytes.
@@ -74,14 +82,21 @@ function el(tag, props = {}, ...children) {
 }
 
 /**
- * One chip field: recipients as chips plus the input that adds them.
+ * One chip field: recipients as chips, the input that adds them, and the address
+ * suggestions under that input.
  *
  * A chip is removed by its own button or by Backspace in an empty input, which is
  * how every mail client does it and what a user's fingers expect. A value that is
  * not an address stays in the input with the field marked invalid: dropping it
  * silently would lose what the user typed.
+ *
+ * The suggestions are an enhancement, never a requirement: with no book, or with
+ * the bridge refusing, the field behaves exactly as it did — typing and pasting an
+ * address still works, and the list simply never appears. `suggest` is the caller's
+ * `(query) => Promise<{ contacts, groups }>`; the field owns only when to ask, what
+ * to show and which key means what (`view/contacts-suggest.js`).
  */
-function createChipField({ label, placeholder, onChange }) {
+function createChipField({ label, placeholder, onChange, suggest, texts }) {
   const chips = el("div", { class: "chips" });
   const input = el("input", {
     type: "text",
@@ -90,9 +105,19 @@ function createChipField({ label, placeholder, onChange }) {
     placeholder,
     autocomplete: "off",
     spellcheck: "false",
+    role: "combobox",
+    "aria-expanded": "false",
+    "aria-autocomplete": "list",
   });
-  const field = el("div", { class: "chip-field" }, chips, input);
+  const list = el("ul", { class: "chip-suggest is-hidden", role: "listbox" });
+  const field = el("div", { class: "chip-field" }, chips, el("div", { class: "chip-input-wrap" }, input, list));
   let entries = [];
+  /** The rows the list is showing, and which one the keyboard is on. */
+  let suggestions = [];
+  let active = -1;
+  /** One request at a time: the answer for an older prefix must not replace a newer one. */
+  let generation = 0;
+  let askTimer = null;
 
   const render = () => {
     chips.replaceChildren(
@@ -117,6 +142,78 @@ function createChipField({ label, placeholder, onChange }) {
     );
   };
 
+  /** Hide the list and forget what it was showing. */
+  function closeSuggestions() {
+    suggestions = [];
+    active = -1;
+    list.replaceChildren();
+    list.classList.add("is-hidden");
+    input.setAttribute("aria-expanded", "false");
+  }
+
+  function renderSuggestions() {
+    list.classList.toggle("is-hidden", !suggestions.length);
+    input.setAttribute("aria-expanded", suggestions.length ? "true" : "false");
+    list.replaceChildren(
+      ...suggestions.map((row, index) =>
+        el(
+          "li",
+          {
+            class: `chip-suggest-row${index === active ? " is-active" : ""}`,
+            role: "option",
+            "aria-selected": index === active ? "true" : "false",
+            // `mousedown`, not `click`: a click lands after the input's blur, and the
+            // blur is what closes the list.
+            onMousedown: (event) => {
+              event.preventDefault();
+              choose(index);
+            },
+          },
+          el(
+            "div",
+            { class: "chip-suggest-text" },
+            el("span", { class: "chip-suggest-title", text: row.title }),
+            el(
+              "span",
+              {
+                class: "chip-suggest-sub",
+                // A group says how many people it adds, because that is the number the
+                // recipient limit is about; a person says their addresses.
+                text: row.kind === "group" ? texts().contacts.suggestGroup(row.count) : row.subtitle,
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /** Ask the plugin what matches what is typed, and show the answer. */
+  async function ask() {
+    if (typeof suggest !== "function") return;
+    const query = input.value.trim();
+    if (!query) {
+      closeSuggestions();
+      return;
+    }
+    const mine = (generation += 1);
+    let answer;
+    try {
+      answer = await suggest(query);
+    } catch {
+      // A book that cannot answer costs the user nothing: the field still works.
+      closeSuggestions();
+      return;
+    }
+    if (mine !== generation) return;
+    suggestions = buildSuggestions(answer, { query, entries, limit: SUGGEST_LIMIT });
+    // Nothing highlighted until an arrow key is pressed: Enter keeps meaning "commit
+    // what I typed" for someone who is halfway through an address.
+    active = -1;
+    renderSuggestions();
+  }
+
+  /** Add the old-style comma list, and the chip rows, to the field. */
   const commit = () => {
     const value = input.value.trim();
     if (!value) return;
@@ -132,11 +229,52 @@ function createChipField({ label, placeholder, onChange }) {
     }
     input.value = "";
     field.classList.remove("is-invalid");
+    closeSuggestions();
     render();
     onChange(entries);
   };
 
+  /**
+   * Take one suggestion: a contact adds its addresses, a group expands to all of
+   * its members. The field's own de-duplication is the one that applies, so a group
+   * whose members include an address already named adds only the rest.
+   */
+  function choose(index) {
+    const row = suggestions[index];
+    if (!row) return;
+    const known = new Set(entries.map((entry) => entry.address.toLowerCase()));
+    for (const address of addressesOf(row)) {
+      if (!isValidAddress(address)) continue;
+      if (known.has(address.toLowerCase())) continue;
+      known.add(address.toLowerCase());
+      entries.push({ name: "", address });
+    }
+    input.value = "";
+    field.classList.remove("is-invalid");
+    closeSuggestions();
+    render();
+    onChange(entries);
+    input.focus();
+  }
+
   input.addEventListener("keydown", (event) => {
+    const decision = suggestKeyAction(event, { count: suggestions.length, index: active });
+    if (decision.action !== "pass") {
+      event.preventDefault();
+      if (decision.action === "move") {
+        active = decision.index;
+        renderSuggestions();
+        return;
+      }
+      if (decision.action === "accept") {
+        choose(decision.index);
+        return;
+      }
+      if (decision.action === "close") {
+        closeSuggestions();
+        return;
+      }
+    }
     if (event.key === "Enter" || event.key === "," || event.key === ";" || event.key === "Tab") {
       if (!input.value.trim() && event.key !== "Enter") return;
       event.preventDefault();
@@ -150,14 +288,36 @@ function createChipField({ label, placeholder, onChange }) {
       onChange(entries);
     }
   });
+  input.addEventListener("input", () => {
+    // Typing is what asks: a comma asks at once (it is the character that ends a
+    // value), anything else waits a moment so a word costs one request, not eight.
+    if (askTimer) clearTimeout(askTimer);
+    if (!input.value.trim()) {
+      generation += 1;
+      closeSuggestions();
+      return;
+    }
+    askTimer = setTimeout(() => {
+      askTimer = null;
+      void ask();
+    }, 120);
+  });
   input.addEventListener("blur", () => {
+    if (askTimer) clearTimeout(askTimer);
+    askTimer = null;
+    // The list is closed on the next turn of the loop, so a `mousedown` on a row
+    // (which happens first) still chooses it.
+    setTimeout(() => {
+      generation += 1;
+      closeSuggestions();
+    }, 0);
     if (input.value.trim()) commit();
   });
   input.addEventListener("paste", (event) => {
-    const text = event.clipboardData?.getData("text") ?? "";
-    if (!/[,;\r\n]/.test(text)) return;
+    const clipboard = event.clipboardData?.getData("text") ?? "";
+    if (!/[,;\r\n]/.test(clipboard)) return;
     event.preventDefault();
-    input.value = `${input.value}${text}`;
+    input.value = `${input.value}${clipboard}`;
     commit();
   });
   field.addEventListener("click", () => input.focus());
@@ -168,17 +328,19 @@ function createChipField({ label, placeholder, onChange }) {
     get entries() {
       return entries.slice();
     },
-    set(list) {
-      entries = (Array.isArray(list) ? list : [])
+    set(list_) {
+      entries = (Array.isArray(list_) ? list_ : [])
         .filter((entry) => entry && isValidAddress(entry.address))
         .map((entry) => ({ name: String(entry.name ?? ""), address: String(entry.address) }));
       input.value = "";
       field.classList.remove("is-invalid");
+      closeSuggestions();
       render();
     },
     clear() {
       entries = [];
       input.value = "";
+      closeSuggestions();
       render();
     },
   };
@@ -187,10 +349,12 @@ function createChipField({ label, placeholder, onChange }) {
 /**
  * @param container the element the overlay is drawn into (`#compose`).
  * @param options.stringsFor `() => strings(locale)` — the caller owns the locale.
+ * @param options.localeFor `() => locale`, for a coded refusal.
  * @param options.onSend `(payload) => Promise<result>`; a rejection carries a code.
  * @param options.onClosed `(result | null) => void`, after a send or a discard.
+ * @param options.suggest `(query) => Promise<{ contacts, groups }>`, the address book.
  */
-export function createComposer(container, { stringsFor, localeFor, onSend, onClosed }) {
+export function createComposer(container, { stringsFor, localeFor, onSend, onClosed, suggest }) {
   const t = () => stringsFor();
   const locale = () => (typeof localeFor === "function" ? localeFor() : "en");
   const state = {
@@ -216,9 +380,11 @@ export function createComposer(container, { stringsFor, localeFor, onSend, onClo
   const closeButton = el("button", { type: "button", class: "icon-btn compose-close", "aria-label": "" , text: "×" });
   const accountSelect = el("select", { class: "compose-select", "aria-label": "" });
   const accountHint = el("p", { class: "compose-hint" });
-  const toField = createChipField({ label: "To", placeholder: "", onChange: () => renderFoot() });
-  const ccField = createChipField({ label: "Cc", placeholder: "", onChange: () => renderFoot() });
-  const bccField = createChipField({ label: "Bcc", placeholder: "", onChange: () => renderFoot() });
+  // Every recipient field suggests: To, Cc and Bcc differ in what a message means,
+  // not in who a person is, so a name must answer the same question in all three.
+  const toField = createChipField({ label: "To", placeholder: "", onChange: () => renderFoot(), suggest, texts: t });
+  const ccField = createChipField({ label: "Cc", placeholder: "", onChange: () => renderFoot(), suggest, texts: t });
+  const bccField = createChipField({ label: "Bcc", placeholder: "", onChange: () => renderFoot(), suggest, texts: t });
   const subjectInput = el("input", { type: "text", class: "compose-subject", autocomplete: "off", spellcheck: "false" });
   const bodyInput = el("textarea", { class: "compose-body", spellcheck: "false" });
   const fileInput = el("input", { type: "file", multiple: "", hidden: "", class: "compose-file" });
@@ -436,17 +602,31 @@ export function createComposer(container, { stringsFor, localeFor, onSend, onClo
   }
 
   /** The footer's live parts: the running size, and whether send can be pressed. */
+  /** How many people this message would name, counted the way the host counts it. */
+  function recipientCount() {
+    const addresses = new Set();
+    for (const entry of [...toField.entries, ...ccField.entries, ...bccField.entries]) {
+      const address = String(entry?.address ?? "").trim().toLowerCase();
+      if (address) addresses.add(address);
+    }
+    return addresses.size;
+  }
+
   function renderFoot() {
     const bytes = totalSize();
     const over = bytes > ATTACHMENT_LIMIT;
+    const tooMany = recipientCount() > MAX_RECIPIENTS;
     sizeLine.textContent = bytes ? `${t().compose.attachmentCount(state.attachments.length + state.forwardSelection.size)} · ${formatBytes(bytes)}` : "";
     sizeLine.classList.toggle("is-over", over);
     const account = selectedAccount();
-    sendButton.disabled = state.sending || over || !account?.canSend;
+    sendButton.disabled = state.sending || over || tooMany || !account?.canSend;
     discardButton.disabled = state.sending;
     attachButton.disabled = state.sending;
     sendButton.textContent = state.sending ? t().compose.sending : t().compose.send;
-    errorLine.textContent = state.error ?? (over ? t().compose.tooLarge(LIMIT_LABEL) : "");
+    // A group can expand past the limit in one click, so the sentence the send would
+    // answer with is shown where the click happens — the same one, not a second copy.
+    errorLine.textContent =
+      state.error ?? (tooMany ? t().codes.TOO_MANY_RECIPIENTS : over ? t().compose.tooLarge(LIMIT_LABEL) : "");
     errorLine.classList.toggle("is-hidden", !errorLine.textContent);
   }
 
@@ -608,6 +788,11 @@ export function createComposer(container, { stringsFor, localeFor, onSend, onClo
     const invalid = [...to, ...ccField.entries, ...bccField.entries].find((entry) => !isValidAddress(entry.address));
     if (invalid) {
       state.error = t().compose.invalidRecipient(invalid.address);
+      renderFoot();
+      return;
+    }
+    if (recipientCount() > MAX_RECIPIENTS) {
+      state.error = t().codes.TOO_MANY_RECIPIENTS;
       renderFoot();
       return;
     }

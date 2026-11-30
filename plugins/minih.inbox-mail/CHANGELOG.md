@@ -1,5 +1,52 @@
 # Changelog
 
+## 0.11.0
+
+- **An address book of your own.** The composer's To, Cc and Bcc fields suggest
+  addresses as you type — matching a name, an address or a fragment of either,
+  case-insensitively — ranked favourites first, then whom you write to most, then
+  most recently used, eight rows at a time. Arrow keys move, Enter or Tab takes the
+  highlighted row, Escape closes the list, and choosing a **group** expands it into
+  its members (de-duplicated, and still inside the 50-recipient limit a send has
+  always had). With nothing highlighted, Enter still commits what you typed, and
+  pasting a comma-separated list still fills several chips at once.
+- **What fills it, and only that.** Your own clicks (add, edit, import, and the new
+  "Add to contacts" under a message's sender), the mail you actually send — To, Cc
+  and Bcc of a delivered message, counted once per message — and one first-run
+  import of the senders already in the mailbox who have written at least twice and
+  are not robots (`noreply`, `mailer-daemon`, `notification…`, and the like). A
+  refused send records nothing. Receiving mail never adds anyone, and the first-run
+  import runs exactly once even when it keeps nobody.
+- **A Contacts panel**, opened from the top bar: search, list, add, edit, delete
+  (with a confirmation card inside the panel), favourite, groups with their members,
+  and per-person shortcuts — **Write** opens the composer with their addresses, and
+  **Their mail** runs the panel's own sender search. **Clear collected contacts**
+  removes the automatic half and only that half.
+- **Import and export, with no new permission.** Import reads a vCard (`.vcf`, 3.0
+  and 4.0: folded lines, quoted-printable with its charset, several addresses,
+  `NOTE`, and `CATEGORIES` mapped to groups) or a CSV (Gmail's and Outlook's column
+  names, quoted fields, a UTF-8 BOM, a semicolon delimiter), bounded at 5 MiB and
+  5,000 entries, merging by address so the same file twice adds nothing, and
+  reporting what was added, merged and skipped. Export writes one vCard 4.0 file
+  through the app's own save dialog.
+- **`mail_find_contacts`**, a fifth agent tool and `low` risk like the two reads:
+  look a person up by name, address fragment or group name and answer with at most
+  20 names and their addresses, a group as its members' addresses. It reads the
+  address book and nothing else — no mailbox connection, no change. `mail_send_message`
+  now says in its own description that it never resolves a name by itself: a model
+  looks the address up first and sends to something it can see.
+- **What is stored, and where.** One file, `contacts.json`, in the plugin's data
+  folder beside the mailbox state and never inside it, in plain text and never
+  uploaded. Collected contacts are capped at 1,000 with the least recently written
+  to evicted first; anything you edit, add by hand or favourite is promoted and is
+  never evicted or cleared; the whole book is capped at 5,000. A damaged file is
+  copied aside as `contacts.json.corrupt` and treated as empty, so it can never cost
+  you a mailbox.
+- The manifest, both locales, the README and the tests are updated with the address
+  book: what it collects, where it lives, that only a send fills it, and that the
+  import and export go through the host's own file dialogs. `permissions` and `fs`
+  are unchanged.
+
 ## 0.10.0
 
 - Reconcile IMAP and POP3 inboxes with the server on each check. Load the latest
