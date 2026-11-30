@@ -386,7 +386,7 @@ test("important mail reaches both inboxes without notification centre entries", 
   }
 });
 
-test("opening a message downloads that one body, capped, and the state file keeps none of it", async () => {
+test("opening a message downloads that one body whole, and the state file keeps none of it", async () => {
   const server = createFakeServer({ uidNext: 1 });
   const host = fakeHost({ instances: [oneAccount()], servers: { "mailbox#acc_1": server } });
   const plugin = await loadWith(host);
@@ -410,11 +410,12 @@ test("opening a message downloads that one body, capped, and the state file keep
     assert.equal(result.message.text.trim(), "见附件");
     assert.equal(result.message.html, "<p>见<b>附件</b></p>");
     assert.equal(result.message.truncated, false);
-    // Exactly one body fetch, and it was a peek with the 1 MiB cap.
+    // Exactly one body fetch, and it was an uncapped peek of the whole message.
     assert.equal(server.bodyFetches.length, 1);
     assert.equal(server.bodyFetches[0].uid, 1);
     const fetchLine = server.sentLines.find((line) => line.includes("BODY.PEEK[]"));
-    assert.match(fetchLine, /BODY\.PEEK\[\]<0\.1048576>/);
+    assert.match(fetchLine, /BODY\.PEEK\[\]\)/);
+    assert.doesNotMatch(fetchLine, /BODY\.PEEK\[\]<0\./, "no byte range: the whole message is read");
     const plainBodyFetch = server.sentLines.filter((line) => /[^.]BODY\[\]/.test(line));
     assert.equal(plainBodyFetch.length, 0, "a plain BODY[] would set \\Seen");
     // Nothing of the body reached the state file. Its bytes live in the body cache
@@ -428,12 +429,14 @@ test("opening a message downloads that one body, capped, and the state file keep
   }
 });
 
-test("a body larger than the cap is reported as truncated", async () => {
+test("a body the server cut short is reported as truncated", async () => {
   const server = createFakeServer({ uidNext: 1 });
   const host = fakeHost({ instances: [oneAccount()], servers: { "mailbox#acc_1": server } });
   const plugin = await loadWith(host);
   try {
     await waitForPolls(host);
+    // The server claims a size it does not send: the plugin now asks for everything,
+    // so a short body is the server's doing, not a limit of ours.
     server.sizeOverride = 2 * 1024 * 1024;
     server.deliver(
       message({
@@ -448,7 +451,7 @@ test("a body larger than the cap is reported as truncated", async () => {
     });
     const result = await panel(plugin, "inbox.openMessage", { accountId: "acc_1", key: "<big@example.com>" });
     assert.equal(result.ok, true);
-    assert.equal(result.message.truncated, true, "a capped fetch must say so instead of pretending it has the whole mail");
+    assert.equal(result.message.truncated, true, "a body that did not arrive whole must say so");
     assert.equal(result.message.size, 2 * 1024 * 1024);
     assert.equal(result.message.text.trim(), "body");
   } finally {
@@ -514,7 +517,7 @@ test("opening a message marks it read with one STORE, and the list follows", asy
     assert.equal((await panel(plugin, "inbox.snapshot")).snapshot.messages[0].unread, false);
     // The body fetch is still a peek: the STORE is what marks it read.
     const fetchLine = server.sentLines.find((line) => line.includes("BODY.PEEK[]"));
-    assert.match(fetchLine, /BODY\.PEEK\[\]<0\.1048576>/);
+    assert.doesNotMatch(fetchLine, /BODY\.PEEK\[\]<0\./, "no byte range either");
   } finally {
     await plugin.onUnload();
     rmSync(host.dataPath, { recursive: true, force: true });

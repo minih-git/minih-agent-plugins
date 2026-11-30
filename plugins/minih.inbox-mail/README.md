@@ -308,7 +308,7 @@ that the install review shows exactly what they are:
 | Tool | Risk | What it does |
 | --- | --- | --- |
 | `mail_list_messages` | `low` | Search every mailbox, or one: sender, subject, `since`/`before` day (the caller's own calendar day), unread, starred, `limit` 1–50 and `offset` for paging. Envelopes only — sender, subject, date, one-line summary, attachment flag. |
-| `mail_read_message` | `low` | One message's text: the same 1 MiB `BODY.PEEK` fetch that opening it in the panel uses, cut to 20,000 characters. Never marks it read. |
+| `mail_read_message` | `low` | One message's text: the same whole-message `BODY.PEEK` fetch that opening it in the panel uses, cut to 20,000 characters. Never marks it read. |
 | `mail_reply_message` | `high` | A threaded reply that quotes the original, sent through the app's SMTP session and filed in Sent. |
 | `mail_send_message` | `high` | A new message from one account, with the same sender lock and Sent copy. |
 
@@ -389,7 +389,7 @@ account is polled instead of connected:
   (at most 500 of them). The message number is looked up again in every session,
   because it changes as soon as anything is deleted.
 - Opening a message is another short session: `UIDL`, then `RETR` for that one
-  message, keeping at most 1 MiB and draining the rest.
+  message, kept whole — there is no size cap.
 - It sends **`DELE` only when you delete that message**, and then `QUIT` to
   commit it — POP3 has no trash, so the panel asks before the pair is sent. A poll
   never sends `DELE`, so a `QUIT` from watching commits nothing.
@@ -412,11 +412,13 @@ account is polled instead of connected:
   one `STORE` of `\Seen` happens only after a body you opened has arrived. A POP3
   account asks for the headers plus twelve body lines (`TOP n 12`, or a capped
   `RETR` when the server has no `TOP`).
-- When you open a message it fetches that message only, capped at 1 MiB (IMAP:
-  `BODY.PEEK[]<0.1048576>`, POP3: `RETR` with the same cap): truncated with a
-  notice beyond that, and then kept in the body cache below, so a second open, a
-  reply, a forward and an agent's read or reply all reuse those bytes instead of
-  downloading them again. A message you have already read needs no connection at
+- When you open a message it fetches that message only, whole (IMAP:
+  `BODY.PEEK[]` with no byte range, POP3: an uncapped `RETR`): there is no size cap,
+  so a screenshot or a scanned invoice opens the way it was sent. If the server
+  still hands back a short body, the panel says so instead of pretending. The bytes
+  are then kept in the body cache below, so a second open, a reply, a forward and
+  an agent's read or reply all reuse those bytes instead of downloading them
+  again. A message you have already read needs no connection at
   all to open again — the cache's name for it carries the mailbox's
   `UIDVALIDITY`, so a renumbered mailbox can never answer with another message's
   bytes — and an unread one takes one short session that sends only the `STORE`.

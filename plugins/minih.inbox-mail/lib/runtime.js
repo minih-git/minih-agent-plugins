@@ -40,10 +40,25 @@ const { createWatcher } = require("./watcher");
 
 /** The one credential slot the user fills in, one instance per mailbox. */
 const SLOT_ID = "mailbox";
-/** How much of one message the panel may download. */
-const BODY_LIMIT = 1024 * 1024;
-/** A body fetch is interactive: it must finish before the panel's own timeout. */
-const BODY_TIMEOUT_MS = 20_000;
+/**
+ * How much of one message the panel downloads: all of it.
+ *
+ * A body is fetched only when the user opens that one message, so there is no
+ * window to protect and no size to pick: any cap is a screenshot the user asked
+ * for and did not get. Both fetch paths read zero as "the whole message" —
+ * `fetchMessage` omits the `<0.N>` range and `RETR` keeps every line — which is
+ * why this is a named constant at all: the panel reports it, and the agent's read
+ * tool answers with it (`0` = no cap).
+ */
+const BODY_LIMIT = 0;
+/**
+ * How long one body fetch may take.
+ *
+ * With the size cap gone this is the bound that matters: a 25 MiB message on a slow
+ * link takes minutes, so the deadline is the one an attachment download gets. It is
+ * a deadline, not an expectation — a server that answers promptly returns at once.
+ */
+const BODY_TIMEOUT_MS = 120_000;
 /**
  * How large one saved attachment may be.
  *

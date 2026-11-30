@@ -145,7 +145,10 @@ const TEXT = {
     htmlBody: "HTML body",
     attachments: "Attachments",
     linkDisguise: (url) => `The words name another site — this opens ${url}`,
-    truncated: (limit) => `This message is larger than ${limit}; only the beginning is shown.`,
+    // The only reason a body can still be short is the server cutting the fetch off:
+    // the plugin itself downloads the whole message (no size cap), so this names no
+    // number of its own.
+    truncated: () => "The server sent only the beginning of this message; the rest could not be read.",
     // The one confirmation a POP3 delete gets: future tense, and no undo implied.
     deleteConfirmTitle: "Delete this message?",
     deleteConfirmBody: (subject) =>
@@ -420,7 +423,7 @@ const TEXT = {
     htmlBody: "HTML 正文",
     attachments: "附件",
     linkDisguise: (url) => `文字与实际地址不一致，这里会打开 ${url}`,
-    truncated: (limit) => `这封邮件超过 ${limit}，只显示了开头部分。`,
+    truncated: () => "服务器只发来了这封邮件的开头部分，其余内容没有读到。",
     deleteConfirmTitle: "删除这封邮件？",
     deleteConfirmBody: (subject) => `「${subject}」将从服务器上永久删除，无法撤销。`,
     deleteConfirmYes: "删除",

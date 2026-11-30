@@ -371,3 +371,23 @@ test("a body still being written is removed when its message is deleted meanwhil
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a body larger than the whole budget is not kept, and nothing else is evicted", async () => {
+  const dir = freshDir();
+  try {
+    let clock = 1_000_000;
+    const cache = createBodyCache({ dir, now: () => clock, maxBytes: 1000 });
+    await cache.load();
+    const small = Buffer.alloc(400, "a");
+    await cache.write("acc_1", "m1", small, { size: 400 });
+    // Since 0.9.2 there is no per-message cap, so this is the only guard left: a
+    // body that could never fit must not wipe the cache to make room for itself.
+    assert.equal(await cache.write("acc_1", "huge", Buffer.alloc(2000, "b"), { size: 2000 }), false);
+    const stats = cache.stats();
+    assert.equal(stats.entries, 1);
+    assert.equal(stats.bytes, 400, "the message that was already here is untouched");
+    assert.equal(await cache.read("acc_1", "huge"), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

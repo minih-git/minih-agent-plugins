@@ -234,7 +234,8 @@ test("a read returns capped text and asks the runtime not to mark the message re
         receivedAt: Date.parse("2026-04-02T09:00:00Z"),
         text: long,
         truncated: false,
-        limited: 1024 * 1024,
+        // No cap since 0.9.2: the tool answers `bodyLimit: 0` for "the whole message".
+        limited: 0,
         size: long.length,
         attachments: [{ part: "2", filename: "invoice.pdf", size: 1024, type: "application/pdf" }],
       };
@@ -248,6 +249,8 @@ test("a read returns capped text and asks the runtime not to mark the message re
   assert.equal(result.untrusted, true);
   assert.equal(result.text.length, agentTools.TEXT_LIMIT);
   assert.equal(result.textTruncated, true);
+  // 0 means "the whole message was read": there is no per-message cap any more.
+  assert.equal(result.bodyLimit, 0);
   assert.deepEqual(result.attachments, [
     { part: "2", filename: "invoice.pdf", size: 1024, type: "application/pdf" },
   ]);

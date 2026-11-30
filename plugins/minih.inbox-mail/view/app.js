@@ -43,7 +43,6 @@ import { createComposer } from "./compose.js";
 import { codeText, strings } from "./strings.js";
 
 const POLL_MS = 5000;
-const BODY_LIMIT_LABEL = "1 MiB";
 /** Below this the panel is one column and the reading pane takes the screen. */
 const NARROW = "(max-width: 699px)";
 /** How long a "moved to the trash" line stays up. */
@@ -997,7 +996,7 @@ function renderMessage(reader) {
   const notices = [];
   if (!flagsSupported) notices.push(table.pop3LocalRead);
   if (message.readError) notices.push(table.readFailed);
-  if (message.truncated) notices.push(table.truncated(BODY_LIMIT_LABEL));
+  if (message.truncated) notices.push(table.truncated());
   if (reader.allowImages) notices.push(table.imagesShown);
   nodes.readerNotice.textContent = notices.join(" ");
   nodes.readerNotice.classList.toggle("is-hidden", notices.length === 0);

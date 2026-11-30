@@ -40,9 +40,11 @@ const INDEX_VERSION = 1;
 /**
  * How much of every mailbox's opened mail may be kept.
  *
- * 200 MiB is roughly 200 full-size (1 MiB) bodies or a few thousand ordinary
- * ones — more than a person re-opens in a month, and small enough that it stays a
- * cache rather than a mailbox copy.
+ * One message's body is no longer capped (see `BODY_LIMIT` in `lib/runtime.js`), so
+ * this is the only bound: 200 MiB is a few thousand ordinary messages, or one truly
+ * enormous one — more than a person re-opens in a month, and small enough that it
+ * stays a cache rather than a mailbox copy. The sweep below evicts the oldest
+ * entries to stay inside it.
  */
 const DEFAULT_MAX_BYTES = 200 * 1024 * 1024;
 /** How long a body nobody opened again is kept. */
@@ -305,8 +307,9 @@ function createBodyCache(options = {}) {
     await load();
     const body = toBytes(value);
     if (!body.length) return false;
-    // A single body larger than the whole budget would evict everything else and
-    // still not fit; the caller's 1 MiB cap makes this a guard, not a path.
+    // A single body larger than the whole budget cannot be kept: it would evict
+    // everything else and still not fit. With no per-message cap this is the one
+    // guard that keeps an enormous message from emptying the cache.
     if (body.length > maxBytes) return false;
     const id = identityOf(accountId, key);
     const stored = await enqueue(async () => {

@@ -32,13 +32,13 @@ const HOSTNAME = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
 const CONTRIB_ID = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
 const localized = (value) => Boolean(value && typeof value === "object" && value.en && value["zh-CN"]);
 
-test("the plugin is published as minih.inbox-mail 0.9.1, named Mail Assistant, versioned with its package", () => {
+test("the plugin is published as minih.inbox-mail 0.9.2, named Mail Assistant, versioned with its package", () => {
   assert.equal(manifest.schemaVersion, 1);
   assert.equal(manifest.id, "minih.inbox-mail", "the id is what installed users' data hangs off");
   assert.equal(manifest.name, "Mail Assistant");
   assert.equal(manifest.i18n.en.name, "Mail Assistant");
   assert.equal(manifest.i18n["zh-CN"].name, "邮件助手");
-  assert.equal(manifest.version, "0.9.1");
+  assert.equal(manifest.version, "0.9.2");
   assert.equal(manifest.version, pkg.version);
   assert.equal(manifest.main, "main.js");
   assert.ok(exists(manifest.main), "the entry point must be in the tree");
@@ -332,10 +332,13 @@ test("the safety notes describe the panel honestly, in both languages", () => {
   // No account ceiling, and the panel.
   assert.match(en, /no mailbox limit in this plugin/i);
   assert.match(en, /Inbox panel/);
-  // Bodies only on click, capped — and since 0.8.0 kept on this computer in a
-  // bounded, expiring cache the panel can empty.
+  // Bodies only on click, whole, and since 0.8.0 kept on this computer in a bounded,
+  // expiring cache the panel can empty.
   assert.match(en, /only when you open that message/);
-  assert.match(en, /1 MiB/);
+  // 0.9.2 removed the per-message cap: the notes must not promise a limit it no
+  // longer has, and must say the whole body is read.
+  assert.doesNotMatch(en, /capped at 1 MiB/);
+  assert.match(en, /there is no size cap on one message/);
   assert.match(en, /body cache/);
   assert.match(en, /at most 200 MB/);
   assert.match(en, /30 days after it was last opened/);
@@ -398,7 +401,9 @@ test("the safety notes describe the panel honestly, in both languages", () => {
   assert.match(en, /`mail_list_messages` and `mail_read_message` are declared low risk/);
   assert.match(en, /without a per-call card/);
   assert.match(en, /at most 50 envelopes per call/);
-  assert.match(en, /up to 20,000 characters/);
+  // 0.9.2: the body is read whole and the answer is cut to 20,000 characters.
+  assert.match(en, /no size cap on one message/);
+  assert.match(en, /20,000 characters/);
   assert.match(en, /never marked read/);
   assert.match(en, /reaches the model provider the session is configured with/);
   assert.match(en, /`mail_reply_message` and `mail_send_message` are declared high risk/);

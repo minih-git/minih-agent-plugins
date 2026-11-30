@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.9.2
+
+- **One message's body is read whole.** Opening a message used to download at most
+  1 MiB of it and show the beginning with a notice. There is no cap now: the panel
+  asks the server for the message and keeps what arrives, so a pasted screenshot, a
+  scanned invoice or a long newsletter opens the way it was sent. The body cache is
+  still bounded overall (200 MB, 30 days, emptied from the panel), which is now the
+  only bound a body has; a single message larger than that budget is not cached and
+  is downloaded again on the next open.
+- **The notice stays, for a different reason.** If a server hands back a short body,
+  the panel still says the message did not arrive whole; that sentence no longer
+  names a limit of ours, because there is none.
+- **The fetch deadline is now the bound.** A body fetch used to have to finish inside
+  the panel's 20-second window, which only worked because the download was small. It
+  now gets the same two minutes an attachment download gets, so a large message on a
+  slow line finishes instead of failing at the old deadline.
+- The agent's `mail_read_message` reads the same whole body (its answer is still cut
+  to 20,000 characters), and `bodyLimit` in its answer is 0, meaning "no cap".
+
 ## 0.9.1
 
 - **A picture the mail carries is shown where the mail put it.** A message that
