@@ -71,6 +71,27 @@ function resultOf(row) {
   return typeof summary === "string" && summary ? { summary } : null;
 }
 
+/**
+ * The one field each stage owns beside its name.
+ *
+ * Three stages say something a stage word cannot: `person/answer` carries the
+ * open questions, `blocked` carries why, and `person/accept` carries what the
+ * employee delivered. That content arrives in the ledger and never in a
+ * `tasks:changed` event, so the stage-to-field table is what tells the merge
+ * that an event is not enough.
+ */
+const CONTENT_OF = {
+  "person/answer": "waiting",
+  blocked: "blocker",
+  "person/accept": "result",
+};
+
+/** What a content field reads as when the stage that owned it is gone. */
+function emptyContent(field) {
+  if (field === "waiting") return [];
+  return null;
+}
+
 function createTaskStore(options) {
   const api = options.api;
   const meta = options.meta;
@@ -249,11 +270,22 @@ function createTaskStore(options) {
    * A stage change the app pushed.
    *
    * `tasks:changed` reaches this plugin for every task it may read and carries
-   * `{ taskId, stage, stageChangedAt }`. A row already in the cache is moved in
-   * place — that is the whole point of the event, and it costs the host nothing.
-   * A task this plugin has not seen is the one thing three facts cannot draw: it
-   * needs its title, its ids and whether it is archived, so that case schedules
-   * one read and nothing else.
+   * `{ taskId, stage, stageChangedAt }` — three facts and no prose. A row already
+   * in the cache is moved in place, which is the whole point of the event and
+   * costs the host nothing. A task this plugin has not seen is the one thing
+   * three facts cannot draw: it needs its title, its ids and whether it is
+   * archived, so that case schedules one read and nothing else.
+   *
+   * Three of the seven stages carry content beside them — the open questions of
+   * `person/answer`, the blocker of `blocked`, the delivery summary of
+   * `person/accept` — and that content lives only in the ledger. So a change
+   * into or out of one of them schedules the read the event cannot replace,
+   * and the content the previous stage owned is dropped here: a card that says
+   * "waiting for your answer" must not keep the question it answered a minute
+   * ago, and leaving it up for the 1.5 s before the read lands would be showing
+   * a fact the app no longer holds. A stage whose meaning is only its name
+   * (`queued` ↔ `working` ↔ `waiting`, and the end of a task in `failed`) is
+   * merged with no read at all.
    */
   function noteStageChange(event) {
     const taskId = typeof event?.taskId === "string" ? event.taskId : "";
@@ -266,13 +298,19 @@ function createTaskStore(options) {
       return;
     }
     if (current.stage === stage && current.stageChangedAt === at) return;
+    const before = CONTENT_OF[current.stage];
+    const after = CONTENT_OF[stage];
     tasks.set(taskId, {
       ...current,
       stage,
       stageChangedAt: at,
       column: stages.columnOf({ stage, archivedAt: current.archivedAt }),
+      ...(before && before !== after ? { [before]: emptyContent(before) } : {}),
     });
     version += 1;
+    // The content the new stage owns is not in the event; the old stage's is now
+    // wrong. One read, shared with every other event in the same window.
+    if (before || after) scheduleRead();
   }
 
   function sameLocalDay(a, b) {

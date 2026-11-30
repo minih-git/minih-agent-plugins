@@ -309,26 +309,105 @@ test("today means this computer's calendar day for the app's clock too", async (
   h.store.stop();
 });
 
-test("a stage change for a task on screen is merged and reads nothing", async () => {
-  const h = harness({ tasks: [row({ taskId: "a", stage: "working" })] });
+test("a stage change for a task on screen is merged and reads nothing unless the stage carries content", async () => {
+  const h = harness({ tasks: [row({ taskId: "a", stage: "queued" })] });
   await h.store.start();
   const reads = h.calls.list.length;
   const timers = h.timers.length;
   const next = NOW + 5_000;
 
-  h.store.noteStageChange({ taskId: "a", stage: "person/answer", stageChangedAt: next });
+  // `queued -> working` says everything the event carries: a stage word.
+  h.store.noteStageChange({ taskId: "a", stage: "working", stageChangedAt: next });
   const merged = h.store.snapshot();
-  assert.equal(merged.tasks[0].stage, "person/answer");
-  assert.equal(merged.tasks[0].column, "waiting");
+  assert.equal(merged.tasks[0].stage, "working");
+  assert.equal(merged.tasks[0].column, "active");
   assert.equal(merged.tasks[0].stageChangedAt, next);
-  assert.equal(merged.counts.waiting, 1);
+  assert.equal(merged.counts.running, 1);
   assert.equal(h.calls.list.length, reads, "the merge itself reads nothing");
   assert.equal(h.timers.length, timers, "and schedules nothing");
 
   // The same facts twice are not a change.
   const version = merged.version;
-  h.store.noteStageChange({ taskId: "a", stage: "person/answer", stageChangedAt: next });
+  h.store.noteStageChange({ taskId: "a", stage: "working", stageChangedAt: next });
   assert.equal(h.store.snapshot().version, version);
+  h.store.stop();
+});
+
+test("a stage that carries content is merged at once and then read once", async () => {
+  // The three stages whose card shows something the event cannot carry: the
+  // merge moves the card immediately, and one read brings the question, the
+  // blocker or the summary in behind it.
+  for (const [from, to, field, empty] of [
+    ["working", "person/answer", "waiting", []],
+    ["working", "blocked", "blocker", null],
+    ["working", "person/accept", "result", null],
+  ]) {
+    const h = harness({ tasks: [row({ taskId: "a", stage: from })] });
+    await h.store.start();
+    const reads = h.calls.list.length;
+    const next = NOW + 5_000;
+
+    h.store.noteStageChange({ taskId: "a", stage: to, stageChangedAt: next });
+    const merged = h.store.snapshot().tasks[0];
+    assert.equal(merged.stage, to, `${to} moves the card at once`);
+    assert.deepEqual(merged[field], empty, `${to} shows nothing before the read lands`);
+    assert.equal(h.calls.list.length, reads, "the merge still answers from the cache");
+    assert.equal(h.countTimers(CHANGED_REFRESH_MS), 1, `${to} schedules one read`);
+
+    // The read is what fills the field in.
+    h.ledger.tasks = [
+      row({
+        taskId: "a",
+        stage: to,
+        stageChangedAt: next,
+        waiting: to === "person/answer" ? [{ question: "Which module?", options: ["All"] }] : [],
+        blocker: to === "blocked" ? { reason: "stopped" } : null,
+        result: to === "person/accept" ? { summary: "Done, in branch x" } : null,
+      }),
+    ];
+    await h.fire();
+    const filled = h.store.snapshot().tasks[0];
+    assert.equal(h.calls.list.length, reads + 1);
+    if (to === "person/answer") assert.equal(filled.waiting[0].question, "Which module?");
+    if (to === "blocked") assert.equal(filled.blocker.reason, "stopped");
+    if (to === "person/accept") assert.equal(filled.result.summary, "Done, in branch x");
+    h.store.stop();
+  }
+});
+
+test("leaving a stage that carried content drops what it showed", async () => {
+  // `person/answer -> working`: the question was answered, so the card must not
+  // keep offering it while the read is on its way.
+  const h = harness({
+    tasks: [
+      row({
+        taskId: "a",
+        stage: "person/answer",
+        waiting: [{ question: "Which module?", options: ["All"] }],
+      }),
+    ],
+  });
+  await h.store.start();
+  const next = NOW + 5_000;
+
+  h.store.noteStageChange({ taskId: "a", stage: "working", stageChangedAt: next });
+  const merged = h.store.snapshot().tasks[0];
+  assert.equal(merged.stage, "working");
+  assert.deepEqual(merged.waiting, [], "the answered question is gone at once");
+  assert.equal(h.countTimers(CHANGED_REFRESH_MS), 1, "and one read follows to be sure");
+
+  h.ledger.tasks = [row({ taskId: "a", stage: "working", stageChangedAt: next })];
+  await h.fire();
+  assert.deepEqual(h.store.snapshot().tasks[0].waiting, []);
+  h.store.stop();
+});
+
+test("a stage change between names that carry nothing keeps the other fields as they are", async () => {
+  const h = harness({ tasks: [row({ taskId: "a", stage: "waiting" })] });
+  await h.store.start();
+  const timers = h.timers.length;
+  h.store.noteStageChange({ taskId: "a", stage: "working", stageChangedAt: NOW + 1_000 });
+  assert.equal(h.timers.length, timers, "queued/working/waiting/failed are the event alone");
   h.store.stop();
 });
 
