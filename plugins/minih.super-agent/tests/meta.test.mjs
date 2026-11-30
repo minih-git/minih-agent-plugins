@@ -79,17 +79,21 @@ test("at most five hundred annotated tasks are kept, newest first", () => {
   assert.equal("task-0" in held.tasks, false);
 });
 
-test("an ending is recorded once, and old ones are dropped", () => {
-  const held = meta.emptyMeta();
-  meta.recordEnding(held, "task-1", 1_000);
-  meta.recordEnding(held, "task-1", 5_000);
-  assert.equal(held.endings["task-1"], 1_000);
-  meta.recordEnding(held, "task-2", 1_000);
-  meta.pruneEndings(held, ["task-1", "task-2"], 1_000 + meta.ENDING_KEEP_MS + 1);
-  assert.deepEqual(held.endings, {});
-  meta.recordEnding(held, "task-3", 10);
-  meta.pruneEndings(held, ["task-1"], 20);
-  assert.deepEqual(held.endings, {}, "an ending for a task the ledger no longer lists goes too");
+test("a file from 0.1.0 still reads: its `endings` key is ignored, not repaired", () => {
+  const old = {
+    version: 1,
+    draft: { employeeId: "emp-1", title: "Half typed", prompt: "", savedAt: 1_000 },
+    tasks: { "task-1": { priority: "high", updatedAt: 2_000 } },
+    columns: { done: true },
+    endings: { "task-1": 1_500, "task-2": 1_600 },
+  };
+  const read = meta.normalizeMeta(old);
+  assert.equal(read.draft.title, "Half typed");
+  assert.equal(read.tasks["task-1"].priority, "high");
+  assert.equal(read.columns.done, true);
+  // The app now says when a stage moved, so nothing carries the old key forward.
+  assert.equal("endings" in read, false);
+  assert.equal(JSON.stringify(read).includes("endings"), false);
 });
 
 test("collapsed columns round-trip and are bounded", () => {
@@ -108,6 +112,5 @@ test("a stored file survives a round trip through JSON", () => {
   meta.writeDraft(held, { employeeId: "emp-1", title: "T", prompt: "P", projectId: 3 }, 42);
   meta.setTaskFlags(held, "task-1", { priority: "high", note: "watch this" }, 43);
   meta.setColumnCollapsed(held, "waiting", true);
-  meta.recordEnding(held, "task-2", 44);
   assert.deepEqual(meta.normalizeMeta(JSON.parse(JSON.stringify(held))), held);
 });

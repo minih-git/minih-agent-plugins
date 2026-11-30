@@ -4,22 +4,21 @@
  * What this plugin keeps of its own, and what it deliberately does not.
  *
  * The app's task ledger is the only record of a task: its title, stage, ids and
- * timestamps come from there on every read. This file holds the four things the
+ * timings come from there on every read. This file holds the three things the
  * ledger has no field for and that belong to the person using the plugin:
  *
  *   draft     the dispatch form as it was left, so a reload does not eat it
  *   tasks     a highlight flag and a one-line note per task id
  *   columns   which board columns are collapsed
- *   endings   when this plugin first saw a task end, which is the only way it
- *             can say "finished today" — the task row has `createdAt` and
- *             `archivedAt`, no completion time
  *
- * `endings` is an approximation and the page says so: a task that ended while
- * the app was closed was never seen ending, and a task that was already over
- * when this plugin first ran is not counted at all. Recording every
- * already-finished task on first sight would claim work this plugin never
- * watched. The file stays small: bounded string lengths, at most 500 task
- * entries, and endings older than a week are dropped.
+ * 0.1.0 also kept `endings` — when it first saw each task end — because that was
+ * the only way it could say "finished today". Desktop v1.13.0 puts the stage
+ * clock on the task row itself (`stageChangedAt`), so the count comes from the
+ * app now and this file no longer has an opinion about time. A file written by
+ * 0.1.0 still carries the key; it is dropped here, on the next write, without a
+ * migration step: nothing reads it and nothing depends on it.
+ *
+ * The file stays small: bounded string lengths, at most 500 task entries.
  */
 
 const FILE = "super-agent.json";
@@ -27,7 +26,6 @@ const VERSION = 1;
 
 /** A draft older than this is no longer something a teardown would destroy. */
 const DRAFT_ACTIVE_MS = 24 * 60 * 60 * 1000;
-const ENDING_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 
 const LIMITS = {
   title: 200,
@@ -56,7 +54,7 @@ function optionalProjectId(value) {
 }
 
 function emptyMeta() {
-  return { version: VERSION, draft: null, tasks: {}, columns: {}, endings: {} };
+  return { version: VERSION, draft: null, tasks: {}, columns: {} };
 }
 
 /**
@@ -109,13 +107,8 @@ function normalizeMeta(raw) {
       meta.columns[column] = collapsed;
     }
   }
-
-  if (raw.endings && typeof raw.endings === "object") {
-    for (const [taskId, at] of Object.entries(raw.endings)) {
-      if (!taskId || taskId.length > LIMITS.taskId || !Number.isFinite(at) || at <= 0) continue;
-      meta.endings[taskId] = at;
-    }
-  }
+  // Nothing else is read: an `endings` key from 0.1.0 is simply not copied into
+  // the shape this version writes back.
 
   return meta;
 }
@@ -195,32 +188,8 @@ function setColumnCollapsed(meta, column, collapsed) {
   return meta;
 }
 
-/**
- * Record the moment this plugin first saw a task end, once.
- *
- * Called with the tasks from a refresh; a task already over on its first
- * appearance is skipped by the caller, which is what keeps "finished today"
- * from counting the whole back catalogue on install day.
- */
-function recordEnding(meta, taskId, now = Date.now()) {
-  if (!taskId || meta.endings[taskId]) return meta;
-  meta.endings[taskId] = now;
-  return meta;
-}
-
-/** Drop endings the ledger no longer has, and any older than a week. */
-function pruneEndings(meta, liveTaskIds, now = Date.now()) {
-  const live = liveTaskIds ? new Set(liveTaskIds) : null;
-  for (const [taskId, at] of Object.entries(meta.endings)) {
-    if (now - at > ENDING_KEEP_MS) delete meta.endings[taskId];
-    else if (live && !live.has(taskId)) delete meta.endings[taskId];
-  }
-  return meta;
-}
-
 module.exports = {
   DRAFT_ACTIVE_MS,
-  ENDING_KEEP_MS,
   FILE,
   LIMITS,
   MAX_PERMISSIONS,
@@ -228,10 +197,8 @@ module.exports = {
   emptyMeta,
   hasActiveDraft,
   normalizeMeta,
-  pruneEndings,
   pruneTaskEntries,
   readDraft,
-  recordEnding,
   setColumnCollapsed,
   setTaskFlags,
   writeDraft,

@@ -22,6 +22,7 @@ const TASK = {
   taskId: "task-1",
   title: "Fix the flaky test",
   stage: "working",
+  stageChangedAt: 1_000,
   origin: "direct",
   pluginId: "minih.super-agent",
   sessionId: "session-1",
@@ -29,10 +30,13 @@ const TASK = {
   projectId: null,
   createdAt: 1_000,
   archivedAt: null,
+  waiting: [],
+  blocker: null,
+  result: null,
 };
 
 function createApp(overrides = {}) {
-  const calls = { create: [], send: [], stop: [], list: [] };
+  const calls = { create: [], send: [], stop: [], archive: [], list: [] };
   const listeners = new Map();
   const commands = [];
   const services = new Map();
@@ -129,6 +133,10 @@ function createApp(overrides = {}) {
       },
       stop: async (input) => {
         calls.stop.push(input);
+        if (state.failure) throw fail();
+      },
+      archive: async (input) => {
+        calls.archive.push(input);
         if (state.failure) throw fail();
       },
     },
@@ -384,5 +392,67 @@ test("a read failure is reported to the page instead of thrown", async () => {
   const answer = await session.main.onPanelInvoke("super-agent.snapshot", { clientId: "page-1" });
   assert.equal(answer.ok, true);
   assert.equal(answer.snapshot.error.code, "TIMEOUT");
+  await session.cleanup();
+});
+
+test("an archive reaches the app only for a task in a state it files away", async () => {
+  const session = await load({
+    ledger: [
+      { ...TASK, taskId: "stopped", stage: "blocked", blocker: { reason: "stopped" } },
+      { ...TASK, taskId: "review", stage: "person/accept", result: { summary: "Done." } },
+      { ...TASK, taskId: "failed", stage: "failed" },
+      { ...TASK, taskId: "running", stage: "working" },
+      { ...TASK, taskId: "theirs", pluginId: null, stage: "failed" },
+    ],
+  });
+  await session.main.onPanelInvoke("super-agent.snapshot", { clientId: "page-1" });
+
+  for (const taskId of ["stopped", "review", "failed"]) {
+    const answer = await session.main.onPanelInvoke("super-agent.archive", { taskId });
+    assert.equal(answer.ok, true, taskId);
+  }
+  assert.deepEqual(
+    session.fake.calls.archive.map((call) => call.taskId),
+    ["stopped", "review", "failed"],
+  );
+
+  // The page cannot reach a task that is still running, and cannot reach somebody
+  // else's task at all: the codes are different because the reasons are.
+  const running = await session.main.onPanelInvoke("super-agent.archive", { taskId: "running" });
+  assert.equal(running.ok, false);
+  assert.equal(running.code, "INVALID_STATE");
+  const theirs = await session.main.onPanelInvoke("super-agent.archive", { taskId: "theirs" });
+  assert.equal(theirs.ok, false);
+  assert.equal(theirs.code, "NOT_MINE");
+  const ghost = await session.main.onPanelInvoke("super-agent.archive", { taskId: "ghost" });
+  assert.equal(ghost.code, "NOT_FOUND");
+  assert.equal(session.fake.calls.archive.length, 3);
+  await session.cleanup();
+});
+
+test("a refusal from the app during archive keeps its code", async () => {
+  const session = await load({
+    ledger: [{ ...TASK, taskId: "review", stage: "person/accept" }],
+  });
+  await session.main.onPanelInvoke("super-agent.snapshot", { clientId: "page-1" });
+  session.fake.state.failure = { code: "INVALID_STATE", message: "the workspace still holds unpushed work" };
+  const answer = await session.main.onPanelInvoke("super-agent.archive", { taskId: "review" });
+  assert.equal(answer.ok, false);
+  assert.equal(answer.code, "INVALID_STATE");
+  assert.match(answer.message, /unpushed/);
+  await session.cleanup();
+});
+
+test("a stage change for somebody else's task moves in the next snapshot too", async () => {
+  // `tasks:changed` reaches every plugin holding `tasks.read`, for every task.
+  const session = await load();
+  await session.main.onPanelInvoke("super-agent.snapshot", { clientId: "page-1" });
+  const [handler] = session.fake.listeners.get("tasks:changed");
+  handler({ taskId: "task-2", stage: "person/answer", stageChangedAt: 9_000 });
+  const answer = await session.main.onPanelInvoke("super-agent.snapshot", { clientId: "page-1" });
+  const task = answer.snapshot.tasks.find((entry) => entry.taskId === "task-2");
+  assert.equal(task.stage, "person/answer");
+  assert.equal(task.stageChangedAt, 9_000);
+  assert.equal(task.mine, false);
   await session.cleanup();
 });

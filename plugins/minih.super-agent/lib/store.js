@@ -4,39 +4,72 @@
  * The one place task state lives: a resident service that keeps a snapshot of
  * the app's redacted task ledger and answers every page from it.
  *
- * Three rules shape this file.
+ * Four rules shape this file.
  *
  * 1. The app owns the truth. Nothing here writes a task row anywhere: the
- *    snapshot is rebuilt from `pi.tasks.list` on every refresh, and a stage
- *    change that arrives as an event is merged into the cached row, then
- *    confirmed by the next refresh.
- * 2. The pages never poll the app. A page or the orb asks this store for a
+ *    snapshot is rebuilt from `pi.tasks.list` on every refresh, and the stage
+ *    change the app pushes is merged into the cached row, then confirmed by the
+ *    next read.
+ * 2. The app's event is the main path. `tasks:changed` reaches this plugin for
+ *    every task, not only the ones it created, and carries the stage and the
+ *    moment the stage moved. A row this plugin has not seen before is the one
+ *    case the event cannot answer by itself — it has no title, ids or archive
+ *    state — so that case, and only that case, schedules a read.
+ * 3. The pages never poll the app. A page or the orb asks this store for a
  *    snapshot and nothing else, so the number of open surfaces does not multiply
- *    the load on the host. The store reads the ledger every 15 seconds while
- *    something is open and every 60 seconds when nothing is — a page counts as
- *    open for 30 seconds after its last request, so a closed page needs no
- *    unload hook to be noticed.
- * 3. Only a task this plugin created can be driven. `send` and `stop` check
- *    that here and the host checks it again, because the second check is the one
- *    that counts.
+ *    the load on the host. Polling is the fallback: the ledger is read once a
+ *    minute while something is open and every five minutes when nothing is — a
+ *    page counts as open for 30 seconds after its last request, so a closed page
+ *    needs no unload hook to be noticed.
+ * 4. Only a task this plugin created can be driven. `send`, `stop` and `archive`
+ *    check that here and the host checks it again, because the second check is
+ *    the one that counts.
  */
 
 const stages = require("./stages");
 const metaFile = require("./meta");
 const { coded } = require("./errors");
 
-/** Ledger poll interval while a page or the orb is open. */
-const POLL_OPEN_MS = 15_000;
-/** Ledger poll interval once nothing has asked for 30 seconds. */
-const POLL_IDLE_MS = 60_000;
+/** Fallback ledger read interval while a page or the orb is open. */
+const POLL_OPEN_MS = 60_000;
+/** Fallback ledger read interval once nothing has asked for 30 seconds. */
+const POLL_IDLE_MS = 300_000;
 /** How long a page counts as open after its last snapshot request. */
 const CLIENT_TTL_MS = 30_000;
-/** How soon a confirmed stage change is followed by a full refresh. */
+/** How soon a stage change for a task this plugin has not seen is read. */
 const CHANGED_REFRESH_MS = 1_500;
 /** `tasks.list` clamps one page to this many rows. */
 const PAGE_SIZE = 200;
 /** Hard stop on paging: 2,000 rows is far past any single plugin's quota. */
 const MAX_PAGES = 10;
+
+/** `waiting` is a list of open questions; each one is a question and its options. */
+function waitingOf(row) {
+  const raw = Array.isArray(row?.waiting) ? row.waiting : [];
+  const questions = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const question = typeof entry.question === "string" ? entry.question : "";
+    if (!question) continue;
+    const options = Array.isArray(entry.options)
+      ? entry.options.filter((option) => typeof option === "string")
+      : [];
+    questions.push({ question, options });
+  }
+  return questions;
+}
+
+/** `blocker` is a code, never the employee's prose. */
+function blockerOf(row) {
+  const reason = row?.blocker?.reason;
+  return typeof reason === "string" && reason ? { reason } : null;
+}
+
+/** `result` exists at the review stage only: one summary, no body. */
+function resultOf(row) {
+  const summary = row?.result?.summary;
+  return typeof summary === "string" && summary ? { summary } : null;
+}
 
 function createTaskStore(options) {
   const api = options.api;
@@ -49,8 +82,6 @@ function createTaskStore(options) {
 
   /** taskId -> the row this plugin renders, with its column resolved. */
   const tasks = new Map();
-  /** Tasks this plugin has seen before they ended; the rest were over already. */
-  const everOpen = new Set();
   /** clientId -> last time that page asked for a snapshot. */
   const clients = new Map();
 
@@ -63,55 +94,61 @@ function createTaskStore(options) {
   let changedTimer = null;
   let refreshing = null;
 
-  /** Where a row goes on the board, from the host's stage vocabulary. */
+  /**
+   * The row as this plugin renders it.
+   *
+   * Every field is the host's, projected as it arrived. `stageChangedAt` is the
+   * app's own clock for "when the stage last moved"; a build without the column
+   * reads as the creation time, which is exactly what the app documents. Nothing
+   * here invents a question, a blocker or a summary the row did not carry.
+   */
   function project(row) {
+    const stage = String(row?.stage ?? "");
+    const archivedAt = Number.isFinite(row?.archivedAt) ? row.archivedAt : null;
+    const createdAt = Number.isFinite(row?.createdAt) ? row.createdAt : 0;
     return {
       taskId: String(row?.taskId ?? ""),
       title: String(row?.title ?? ""),
-      stage: String(row?.stage ?? ""),
-      column: stages.columnOf(row),
+      stage,
+      stageChangedAt: Number.isFinite(row?.stageChangedAt) ? row.stageChangedAt : createdAt,
+      column: stages.columnOf({ stage, archivedAt }),
       origin: row?.origin === "steward" ? "steward" : "direct",
       pluginId: typeof row?.pluginId === "string" ? row.pluginId : null,
       sessionId: typeof row?.sessionId === "string" ? row.sessionId : "",
       employeeId: typeof row?.employeeId === "string" ? row.employeeId : "",
       projectId: typeof row?.projectId === "number" ? row.projectId : null,
-      createdAt: Number.isFinite(row?.createdAt) ? row.createdAt : 0,
-      archivedAt: Number.isFinite(row?.archivedAt) ? row.archivedAt : null,
+      createdAt,
+      archivedAt,
+      waiting: waitingOf(row),
+      blocker: blockerOf(row),
+      result: resultOf(row),
       mine: row?.pluginId === pluginId,
     };
+  }
+
+  /** One value's identity, so the new nested fields compare by content. */
+  function sameValue(a, b) {
+    if (a === b) return true;
+    if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+    return JSON.stringify(a) === JSON.stringify(b);
   }
 
   function sameRow(a, b) {
     if (!a || !b) return false;
     for (const key of Object.keys(b)) {
-      if (a[key] !== b[key]) return false;
+      if (!sameValue(a[key], b[key])) return false;
     }
     return true;
   }
 
-  /**
-   * Merge one ledger read into the cache, and note the endings it produced.
-   *
-   * A task that is already over the first time this plugin sees it is left out
-   * of `endings`: this plugin did not watch it finish, and counting the whole
-   * back catalogue on install day would make "finished today" a lie.
-   */
+  /** Merge one ledger read into the cache. The ledger is the only truth. */
   function mergeRows(rows) {
     let changed = false;
     for (const row of rows) {
       const next = project(row);
       if (!next.taskId) continue;
-      const previous = tasks.get(next.taskId);
-      if (!sameRow(previous, next)) changed = true;
+      if (!sameRow(tasks.get(next.taskId), next)) changed = true;
       tasks.set(next.taskId, next);
-      if (next.column === "done") {
-        if (!meta.endings[next.taskId] && everOpen.has(next.taskId)) {
-          metaFile.recordEnding(meta, next.taskId, now());
-          changed = true;
-        }
-      } else {
-        everOpen.add(next.taskId);
-      }
     }
     return changed;
   }
@@ -147,16 +184,11 @@ function createTaskStore(options) {
 
     const rows = await listAll();
     mergeRows(rows);
-    // The ledger is authoritative: a task it no longer lists is gone from here
-    // too, along with the ending recorded for it.
+    // The ledger is authoritative: a task it no longer lists is gone from here too.
     const live = new Set(rows.map((row) => String(row?.taskId ?? "")).filter(Boolean));
     for (const taskId of [...tasks.keys()]) {
-      if (!live.has(taskId)) {
-        tasks.delete(taskId);
-        everOpen.delete(taskId);
-      }
+      if (!live.has(taskId)) tasks.delete(taskId);
     }
-    metaFile.pruneEndings(meta, live, now());
     lastRefreshAt = now();
     lastError = null;
     version += 1;
@@ -204,29 +236,43 @@ function createTaskStore(options) {
     }, cadence());
   }
 
-  /** A confirmed stage change is merged now, and the ledger is read shortly after. */
-  function noteStageChange(event) {
-    const taskId = typeof event?.taskId === "string" ? event.taskId : "";
-    const stage = typeof event?.stage === "string" ? event.stage : "";
-    if (!taskId || !stage) return;
-    const current = tasks.get(taskId);
-    if (current && current.stage !== stage) {
-      const next = { ...current, stage, column: stages.columnOf({ stage, archivedAt: current.archivedAt }) };
-      if (next.column === "done") {
-        if (!meta.endings[taskId] && everOpen.has(taskId)) metaFile.recordEnding(meta, taskId, now());
-      } else {
-        everOpen.add(taskId);
-      }
-      tasks.set(taskId, next);
-      version += 1;
-    }
-    // `tasks:changed` carries only `{ taskId, stage }`: the moment a task ended,
-    // its `archivedAt`, its title and everything else still need one read.
+  /** One read, shortly, however many events asked for it in the same window. */
+  function scheduleRead() {
     if (changedTimer !== null) return;
     changedTimer = setTimer(() => {
       changedTimer = null;
       void refresh();
     }, CHANGED_REFRESH_MS);
+  }
+
+  /**
+   * A stage change the app pushed.
+   *
+   * `tasks:changed` reaches this plugin for every task it may read and carries
+   * `{ taskId, stage, stageChangedAt }`. A row already in the cache is moved in
+   * place — that is the whole point of the event, and it costs the host nothing.
+   * A task this plugin has not seen is the one thing three facts cannot draw: it
+   * needs its title, its ids and whether it is archived, so that case schedules
+   * one read and nothing else.
+   */
+  function noteStageChange(event) {
+    const taskId = typeof event?.taskId === "string" ? event.taskId : "";
+    const stage = typeof event?.stage === "string" ? event.stage : "";
+    if (!taskId || !stage) return;
+    const at = Number.isFinite(event?.stageChangedAt) ? event.stageChangedAt : now();
+    const current = tasks.get(taskId);
+    if (!current) {
+      scheduleRead();
+      return;
+    }
+    if (current.stage === stage && current.stageChangedAt === at) return;
+    tasks.set(taskId, {
+      ...current,
+      stage,
+      stageChangedAt: at,
+      column: stages.columnOf({ stage, archivedAt: current.archivedAt }),
+    });
+    version += 1;
   }
 
   function sameLocalDay(a, b) {
@@ -239,19 +285,26 @@ function createTaskStore(options) {
     );
   }
 
+  /**
+   * The four numbers the pages show.
+   *
+   * "Finished today" is the app's own clock: a finished row carries
+   * `stageChangedAt`, the moment its stage last moved, which for a row in the
+   * finished column is when it got there. Nothing here depends on when this
+   * plugin was installed, so the count is the same on the first day as on the
+   * hundredth.
+   */
   function counts() {
     let running = 0;
     let waiting = 0;
     let queued = 0;
+    let doneToday = 0;
+    const today = now();
     for (const task of tasks.values()) {
       if (task.column === "active") running += 1;
       else if (task.column === "waiting") waiting += 1;
       else if (task.column === "queued") queued += 1;
-    }
-    const today = now();
-    let doneToday = 0;
-    for (const at of Object.values(meta.endings)) {
-      if (sameLocalDay(at, today)) doneToday += 1;
+      else if (task.column === "done" && sameLocalDay(task.stageChangedAt, today)) doneToday += 1;
     }
     return { running, waiting, queued, doneToday };
   }
@@ -295,7 +348,6 @@ function createTaskStore(options) {
       flags: meta.tasks,
       columns: meta.columns,
       draft: metaFile.readDraft(meta),
-      endings: meta.endings,
       cadenceMs: cadence(),
     };
   }
@@ -307,6 +359,23 @@ function createTaskStore(options) {
     if (!task) throw coded("NOT_FOUND", "no such task");
     if (!task.mine) throw coded("NOT_MINE", "this task was not created by this plugin");
     return task;
+  }
+
+  /**
+   * Whether this task may be filed away.
+   *
+   * The app accepts an archive on a task that failed, on one waiting for review
+   * (accepting it on the way out) and on one the person stopped. This is the
+   * same rule the board uses to draw the button, and the host checks it again:
+   * a task that is still running is `INVALID_STATE` there whatever this says.
+   * An archived row is not offered again — it is already filed.
+   */
+  function archivable(task) {
+    if (!task || !task.mine) return false;
+    if (task.archivedAt !== null) return false;
+    if (task.column === "done") return true;
+    if (task.stage === "person/accept") return true;
+    return task.stage === "blocked" && task.blocker?.reason === "stopped";
   }
 
   async function create(input) {
@@ -327,6 +396,24 @@ function createTaskStore(options) {
   async function stopTask(taskId) {
     const task = taskOf(taskId);
     await api.stop({ taskId: task.taskId });
+    await refresh();
+    return { taskId: task.taskId };
+  }
+
+  /**
+   * File one of this plugin's own tasks away.
+   *
+   * The refusal this plugin makes is the one the page has to explain before the
+   * person presses the button; the app's `INVALID_STATE` (a workspace still
+   * holding unpushed work, say) travels back unchanged, because it knows
+   * something this plugin cannot.
+   */
+  async function archive(taskId) {
+    const task = taskOf(taskId);
+    if (!archivable(task)) {
+      throw coded("INVALID_STATE", "this task is not in a state the app lets archive");
+    }
+    await api.archive({ taskId: task.taskId });
     await refresh();
     return { taskId: task.taskId };
   }
@@ -352,6 +439,7 @@ function createTaskStore(options) {
     snapshot,
     counts,
     taskOf,
+    archivable,
     activeClients,
     cadence,
     // Refresh
@@ -359,11 +447,12 @@ function createTaskStore(options) {
     stop,
     refresh,
     noteStageChange,
-    // Write: the only three calls that change anything on the host. `stop` is the
+    // Write: the four calls that change anything on the host. `stop` is the
     // service's own lifetime, so the task action is named for what it stops.
     create,
     send,
     stopTask,
+    archive,
   };
 }
 

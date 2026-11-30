@@ -7,17 +7,19 @@
  * The plugin process does three things and nothing else:
  *
  * - runs one resident service (`lib/store.js`) that keeps a snapshot of the
- *   redacted task list and the employee roster, refreshed on a timer and rounded
- *   out by `tasks:changed` for the tasks this plugin created;
+ *   redacted task list and the employee roster, merged live from the stage
+ *   changes the app pushes for every task and rounded out by a fallback read;
  * - answers the three page surfaces — the sidebar home, the work-panel board and
  *   the floating orb — on one fixed channel with that snapshot, and performs the
- *   explicit actions they ask for (`tasks.create`, `tasks.send`, `tasks.stop`);
+ *   explicit actions they ask for (`tasks.create`, `tasks.send`, `tasks.stop`,
+ *   `tasks.archive`);
  * - keeps one small JSON file of its own: the unsent dispatch form, a highlight
- *   and a note per task, which columns are collapsed, and when it first saw each
- *   task end.
+ *   and a note per task, and which columns are collapsed.
  *
- * Everything else belongs to the app. The store reads the ledger on every
- * refresh, so nothing here can drift into being a second source of truth.
+ * Everything else belongs to the app. The two jumps a page can make — opening a
+ * task's conversation and opening this plugin's sidebar page — are deliberately
+ * absent here: they stand for a click in a page, the page makes them through the
+ * host's own bridge, and the host refuses them from this process.
  */
 
 const fs = require("node:fs/promises");
@@ -38,6 +40,7 @@ const CHANNEL = {
   create: "super-agent.create",
   send: "super-agent.send",
   stop: "super-agent.stop",
+  archive: "super-agent.archive",
   flags: "super-agent.flags",
   columns: "super-agent.columns",
   draft: "super-agent.draft",
@@ -181,6 +184,13 @@ async function onPanelInvoke(channel, payload) {
         const task = knownTask(payload?.taskId);
         return { ok: true, ...(await store.stopTask(task.taskId)) };
       }
+      case CHANNEL.archive: {
+        const task = knownTask(payload?.taskId);
+        // `store.archive` decides whether this task is in a state the app files
+        // away, and the app decides again: `INVALID_STATE` from either side
+        // travels back with its code.
+        return { ok: true, ...(await store.archive(task.taskId)) };
+      }
       case CHANNEL.flags: {
         const task = knownTask(payload?.taskId);
         metaFile.setTaskFlags(meta, task.taskId, {
@@ -268,9 +278,9 @@ async function onLoad() {
 
   subscriptions = [
     {
-      // The host delivers `{ taskId, stage }` for the tasks this plugin created,
-      // and only while it is loaded. That is the one event the draft of a card
-      // needs to move before the next poll.
+      // The host delivers `{ taskId, stage, stageChangedAt }` for every task this
+      // plugin may read, and only while it is loaded. A row already on screen
+      // moves now; a task this plugin has never seen is read once, shortly.
       event: "tasks:changed",
       handler: (event) => store?.noteStageChange(event),
     },

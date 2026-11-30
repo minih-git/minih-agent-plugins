@@ -4,6 +4,7 @@ import { test } from "node:test";
 
 const require = createRequire(import.meta.url);
 const metaFile = require("../lib/meta.js");
+const { STAGES } = require("../lib/stages.js");
 const {
   CHANGED_REFRESH_MS,
   CLIENT_TTL_MS,
@@ -16,18 +17,24 @@ const {
  * The resident store, wired to a fake ledger and a fake clock.
  *
  * Nothing here waits for a real minute: the timers are recorded and fired by hand,
- * so "the poll slows down when nothing is open" is one assertion instead of a
- * minute of waiting. The store is the only thing under test — no host, no page —
- * which is why the refusals it must produce can be checked at all.
+ * so "polling went quiet because the event carries the change" is one assertion
+ * instead of five minutes of waiting. The store is the only thing under test — no
+ * host, no page — which is why the refusals it must produce can be checked at all.
+ *
+ * The fake ledger speaks the v1.13.0 row: `stageChangedAt` on every task and the
+ * card's `waiting` / `blocker` / `result` fields when the task is asking something.
  */
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+const NOW = 1_700_000_000_000;
 
 function row(overrides = {}) {
   return {
     taskId: "task-1",
     title: "Fix the flaky test",
     stage: "working",
+    stageChangedAt: NOW - 60_000,
     origin: "direct",
     pluginId: "minih.super-agent",
     sessionId: "session-1",
@@ -35,6 +42,9 @@ function row(overrides = {}) {
     projectId: null,
     createdAt: 1_000,
     archivedAt: null,
+    waiting: [],
+    blocker: null,
+    result: null,
     ...overrides,
   };
 }
@@ -65,7 +75,7 @@ function harness(options = {}) {
   let clock = options.start ?? 10_000;
   const timers = [];
   const cleared = [];
-  const calls = { list: [], roster: 0, create: [], send: [], stop: [] };
+  const calls = { list: [], roster: 0, create: [], send: [], stop: [], archive: [] };
   const ledger = { tasks: options.tasks ?? [row()], employees: options.employees ?? [employee()] };
   /** Rows per page; 0 answers everything in one page without a cursor. */
   const pageSize = options.pageSize ?? 0;
@@ -97,7 +107,16 @@ function harness(options = {}) {
     stop: async (input) => {
       calls.stop.push(input);
       ledger.tasks = ledger.tasks.map((task) =>
-        task.taskId === input.taskId ? { ...task, stage: "blocked" } : task,
+        task.taskId === input.taskId
+          ? { ...task, stage: "blocked", blocker: { reason: "stopped" } }
+          : task,
+      );
+    },
+    archive: async (input) => {
+      calls.archive.push(input);
+      // The app files the row away: archived and still on its stage.
+      ledger.tasks = ledger.tasks.map((task) =>
+        task.taskId === input.taskId ? { ...task, archivedAt: clock } : task,
       );
     },
   };
@@ -153,9 +172,13 @@ test("the first read builds the snapshot from the roster and the ledger", async 
   assert.equal(snapshot.tasks.length, 1);
   assert.equal(snapshot.tasks[0].column, "active");
   assert.equal(snapshot.tasks[0].mine, true);
+  assert.equal(snapshot.tasks[0].stageChangedAt, NOW - 60_000);
   assert.deepEqual(snapshot.counts, { running: 1, waiting: 0, queued: 0, doneToday: 0 });
   assert.equal(snapshot.refreshedAt, 10_000);
   assert.equal(snapshot.error, null);
+  // The stage clock belongs to the app now: this plugin keeps no endings of its own.
+  assert.equal("endings" in snapshot, false);
+  assert.equal("endings" in h.meta, false);
   h.store.stop();
 });
 
@@ -200,80 +223,134 @@ test("a task is counted per the column the board shows it in", async () => {
   h.store.stop();
 });
 
-test("a task that is already over on the first read is not counted as finished today", async () => {
-  const h = harness({ tasks: [row({ taskId: "old", stage: "failed" })] });
+test("the card's own fields are projected as the app sent them", async () => {
+  const question = { question: "Ship the release from main?", options: ["Yes", "No"] };
+  const h = harness({
+    tasks: [
+      row({ taskId: "asks", stage: "person/answer", waiting: [question, { question: "Which branch?", options: ["main"] }] }),
+      row({ taskId: "stuck", stage: "blocked", blocker: { reason: "stopped" } }),
+      row({ taskId: "review", stage: "person/accept", result: { summary: "Twelve tests fixed." } }),
+    ],
+  });
   await h.store.start();
-  assert.deepEqual(h.meta.endings, {});
-  assert.equal(h.store.snapshot().counts.doneToday, 0);
+  const byId = Object.fromEntries(h.store.snapshot().tasks.map((task) => [task.taskId, task]));
+  assert.deepEqual(byId.asks.waiting, [question, { question: "Which branch?", options: ["main"] }]);
+  assert.deepEqual(byId.stuck.blocker, { reason: "stopped" });
+  assert.deepEqual(byId.review.result, { summary: "Twelve tests fixed." });
+  assert.deepEqual(byId.stuck.result, null);
+  assert.deepEqual(byId.asks.blocker, null);
+  // A malformed entry is dropped rather than rendered as half a question.
+  const rough = harness({
+    tasks: [row({ stage: "person/answer", waiting: [{ options: ["x"] }, { question: "ok", options: "nope" }, null] })],
+  });
+  await rough.store.start();
+  assert.deepEqual(rough.store.snapshot().tasks[0].waiting, [{ question: "ok", options: [] }]);
+  rough.store.stop();
   h.store.stop();
 });
 
-test("a task this plugin watched end is counted once, at the moment it was seen", async () => {
-  const h = harness({ tasks: [row({ taskId: "a", stage: "working" })] });
+test("a row without a stage clock reads as its creation time", async () => {
+  const h = harness({ tasks: [row({ stageChangedAt: undefined, createdAt: 4_000 })] });
   await h.store.start();
-  h.ledger.tasks = [row({ taskId: "a", stage: "failed" })];
-  h.advance(5_000);
-  await h.store.refresh();
-  assert.deepEqual(h.meta.endings, { a: 15_000 });
+  assert.equal(h.store.snapshot().tasks[0].stageChangedAt, 4_000);
+  h.store.stop();
+});
+
+test("finished today is the app's stage clock, not when this plugin first looked", async () => {
+  const today = localDay(0, 12, 0);
+  const yesterday = localDay(-1, 23, 0);
+  const h = harness({
+    start: today,
+    tasks: [
+      row({ taskId: "done-today", stage: "failed", stageChangedAt: today - 60_000 }),
+      row({ taskId: "done-yesterday", stage: "failed", stageChangedAt: yesterday }),
+      row({ taskId: "working-now", stage: "working", stageChangedAt: today }),
+    ],
+  });
+  // Not one of these was watched by this plugin, and that no longer matters: the
+  // clock is the app's own, so the very first read is already right.
+  await h.store.start();
   assert.equal(h.store.snapshot().counts.doneToday, 1);
-  // A second read of the same ended row must not move the timestamp.
-  h.advance(5_000);
-  await h.store.refresh();
-  assert.deepEqual(h.meta.endings, { a: 15_000 });
   h.store.stop();
 });
 
-test("today means this computer's calendar day, so yesterday's ending is not counted", async () => {
-  const h = harness({ start: localDay(-1, 23, 59), tasks: [row({ taskId: "a", stage: "working" })] });
+test("the count follows an event without reading the ledger again", async () => {
+  const today = localDay(0, 9, 0);
+  const h = harness({ start: today, tasks: [row({ taskId: "a", stage: "working", stageChangedAt: today - 3_600_000 })] });
   await h.store.start();
-  h.setClock(localDay(-1, 23, 59) + 60_000);
-  h.ledger.tasks = [row({ taskId: "a", stage: "failed" })];
-  await h.store.refresh();
-  assert.equal(h.store.snapshot().counts.doneToday, 1, "the ending was seen after midnight");
+  assert.equal(h.store.snapshot().counts.doneToday, 0);
+  const reads = h.calls.list.length;
+
+  h.store.noteStageChange({ taskId: "a", stage: "failed", stageChangedAt: today + 1_000 });
+  const merged = h.store.snapshot();
+  assert.equal(merged.tasks[0].stage, "failed");
+  assert.equal(merged.tasks[0].column, "done");
+  assert.equal(merged.tasks[0].stageChangedAt, today + 1_000);
+  assert.equal(merged.counts.doneToday, 1);
+  assert.equal(h.calls.list.length, reads, "a task already on screen needs no read");
+  assert.equal(h.countTimers(CHANGED_REFRESH_MS), 0, "and schedules none");
+  h.store.stop();
+});
+
+test("today means this computer's calendar day for the app's clock too", async () => {
+  const start = localDay(-1, 23, 59);
+  const h = harness({ start, tasks: [row({ taskId: "a", stage: "working", stageChangedAt: start })] });
+  await h.store.start();
+
+  h.setClock(start + 120_000);
+  h.store.noteStageChange({ taskId: "a", stage: "failed", stageChangedAt: start + 60_000 });
+  assert.equal(h.store.snapshot().counts.doneToday, 1, "the stage moved after midnight");
+
   h.setClock(localDay(0, 23, 59));
-  await h.store.refresh();
   assert.equal(h.store.snapshot().counts.doneToday, 1, "and today still includes it");
+
   h.setClock(localDay(1, 0, 1));
-  await h.store.refresh();
   assert.equal(h.store.snapshot().counts.doneToday, 0, "tomorrow it is yesterday's work");
   h.store.stop();
 });
 
-test("tasks:changed moves a card at once and schedules one follow-up read", async () => {
+test("a stage change for a task on screen is merged and reads nothing", async () => {
   const h = harness({ tasks: [row({ taskId: "a", stage: "working" })] });
   await h.store.start();
   const reads = h.calls.list.length;
   const timers = h.timers.length;
+  const next = NOW + 5_000;
 
-  h.store.noteStageChange({ taskId: "a", stage: "person/answer" });
+  h.store.noteStageChange({ taskId: "a", stage: "person/answer", stageChangedAt: next });
   const merged = h.store.snapshot();
   assert.equal(merged.tasks[0].stage, "person/answer");
   assert.equal(merged.tasks[0].column, "waiting");
+  assert.equal(merged.tasks[0].stageChangedAt, next);
   assert.equal(merged.counts.waiting, 1);
   assert.equal(h.calls.list.length, reads, "the merge itself reads nothing");
-  assert.equal(h.timers.length, timers + 1);
-  assert.equal(h.lastTimer.ms, CHANGED_REFRESH_MS);
+  assert.equal(h.timers.length, timers, "and schedules nothing");
 
-  // Every further event in the same window joins the read already scheduled.
-  h.store.noteStageChange({ taskId: "a", stage: "blocked" });
-  h.store.noteStageChange({ taskId: "a", stage: "failed" });
-  assert.equal(h.countTimers(CHANGED_REFRESH_MS), 1);
-  assert.equal(h.store.snapshot().tasks[0].column, "done");
-
-  await h.fire();
-  assert.ok(h.calls.list.length > reads, "the follow-up read ran");
+  // The same facts twice are not a change.
+  const version = merged.version;
+  h.store.noteStageChange({ taskId: "a", stage: "person/answer", stageChangedAt: next });
+  assert.equal(h.store.snapshot().version, version);
   h.store.stop();
 });
 
-test("an unknown task in an event only schedules a read", async () => {
+test("a stage change for an unseen task is read once, however many arrive", async () => {
   const h = harness();
   await h.store.start();
   const reads = h.calls.list.length;
-  h.store.noteStageChange({ taskId: "never-seen", stage: "working" });
+  const timers = h.timers.length;
+
+  h.store.noteStageChange({ taskId: "newcomer", stage: "queued", stageChangedAt: NOW });
   assert.equal(h.store.snapshot().tasks.length, 1, "nothing is invented for an unknown id");
+  assert.equal(h.timers.length, timers + 1);
   assert.equal(h.lastTimer.ms, CHANGED_REFRESH_MS);
+
+  // Every further newcomer in the same window joins the read already scheduled.
+  h.store.noteStageChange({ taskId: "another", stage: "queued", stageChangedAt: NOW });
+  assert.equal(h.countTimers(CHANGED_REFRESH_MS), 1);
+
+  h.ledger.tasks = [row(), row({ taskId: "newcomer", stage: "queued" }), row({ taskId: "another", stage: "queued" })];
   await h.fire();
   assert.equal(h.calls.list.length, reads + 1);
+  assert.equal(h.store.snapshot().tasks.length, 3, "the read is what brings the new rows in");
   h.store.stop();
 });
 
@@ -288,10 +365,25 @@ test("an event with no task id or no stage changes nothing", async () => {
   h.store.stop();
 });
 
-test("the poll runs at 15 s while a page is open and at 60 s once nothing is", async () => {
+test("an event for a task this plugin may not see is merged like any other", async () => {
+  // `tasks:changed` reaches every plugin holding `tasks.read`, for every task: the
+  // board watches the whole desk, not only the work it started.
+  const h = harness({ tasks: [row({ taskId: "theirs", pluginId: null, stage: "working", originalPluginId: null })] });
+  await h.store.start();
+  h.store.noteStageChange({ taskId: "theirs", stage: "person/answer", stageChangedAt: NOW + 1_000 });
+  const task = h.store.snapshot().tasks[0];
+  assert.equal(task.stage, "person/answer");
+  assert.equal(task.column, "waiting");
+  assert.equal(task.mine, false);
+  h.store.stop();
+});
+
+test("polling is the fallback: 60 s while a page is open, 5 min once nothing is", async () => {
   const h = harness();
   await h.store.start();
   assert.equal(h.lastTimer.ms, POLL_IDLE_MS, "nothing has asked yet");
+  assert.equal(POLL_IDLE_MS, 300_000);
+  assert.equal(POLL_OPEN_MS, 60_000);
 
   h.store.snapshot("panel-1");
   await h.fire();
@@ -329,16 +421,106 @@ test("only a task this plugin created can be driven", async () => {
 
   await assert.rejects(() => h.store.send("theirs", "keep going"), (error) => error.code === "NOT_MINE");
   await assert.rejects(() => h.store.stopTask("theirs"), (error) => error.code === "NOT_MINE");
+  await assert.rejects(() => h.store.archive("theirs"), (error) => error.code === "NOT_MINE");
   await assert.rejects(() => h.store.send("ghost", "hello"), (error) => error.code === "NOT_FOUND");
   await assert.rejects(() => h.store.send("", "hello"), (error) => error.code === "INVALID_ARGUMENT");
   assert.deepEqual(h.calls.send, []);
   assert.deepEqual(h.calls.stop, []);
+  assert.deepEqual(h.calls.archive, []);
 
   await h.store.send("mine", "keep going");
   assert.deepEqual(h.calls.send, [{ taskId: "mine", prompt: "keep going" }]);
   await h.store.stopTask("mine");
   assert.deepEqual(h.calls.stop, [{ taskId: "mine" }]);
   h.store.stop();
+});
+
+test("archiving is allowed exactly where the app files work away", async () => {
+  const h = harness();
+  await h.store.start();
+  const reasons = [null, "stopped", "error", "delivery", "interrupted", "blocked"];
+  const allowed = (stage, mine, reason, archivedAt) =>
+    mine === true && archivedAt === null &&
+    (stage === "failed" ||
+      stage === "person/accept" ||
+      (stage === "blocked" && reason === "stopped"));
+
+  for (const stage of STAGES) {
+    for (const mine of [true, false]) {
+      for (const reason of reasons) {
+        const task = {
+          taskId: "t",
+          stage,
+          mine,
+          archivedAt: null,
+          column: mine && stage === "failed" ? "done" : "waiting",
+          blocker: reason === null ? null : { reason },
+        };
+        assert.equal(
+          h.store.archivable(task),
+          allowed(stage, mine, reason, null),
+          `${stage} / mine=${mine} / blocker=${reason}`,
+        );
+      }
+    }
+  }
+  // An archived row is already filed: it is not offered again.
+  assert.equal(h.store.archivable({ stage: "failed", mine: true, archivedAt: 1, column: "done" }), false);
+  // A running task is refused by the app whatever this says, and refused here too.
+  assert.equal(h.store.archivable({ stage: "working", mine: true, archivedAt: null, column: "active" }), false);
+  assert.equal(h.store.archivable(null), false);
+  h.store.stop();
+});
+
+test("archiving a task that may be filed calls the app and re-reads the ledger", async () => {
+  const h = harness({
+    tasks: [
+      row({ taskId: "stopped", stage: "blocked", blocker: { reason: "stopped" } }),
+      row({ taskId: "review", stage: "person/accept", result: { summary: "Done." } }),
+      row({ taskId: "running", stage: "working" }),
+    ],
+  });
+  await h.store.start();
+  const reads = h.calls.list.length;
+
+  const answer = await h.store.archive("stopped");
+  assert.deepEqual(answer, { taskId: "stopped" });
+  assert.deepEqual(h.calls.archive, [{ taskId: "stopped" }]);
+  assert.ok(h.calls.list.length >= reads + 1, "the row is re-read after the app files it");
+
+  await h.store.archive("review");
+  assert.deepEqual(h.calls.archive, [{ taskId: "stopped" }, { taskId: "review" }]);
+
+  await assert.rejects(() => h.store.archive("running"), (error) => error.code === "INVALID_STATE");
+  assert.equal(h.calls.archive.length, 2);
+  h.store.stop();
+});
+
+test("a refusal from the app during archive keeps its own code", async () => {
+  const h = harness({ tasks: [row({ taskId: "review", stage: "person/accept" })] });
+  await h.store.start();
+  h.store.stop();
+  const failing = createTaskStore({
+    api: {
+      roster: async () => ({ employees: [employee()] }),
+      list: async () => ({ tasks: [row({ taskId: "review", stage: "person/accept" })], nextCursor: null }),
+      archive: async () => {
+        throw Object.assign(new Error("the workspace still holds unpushed work"), { code: "INVALID_STATE" });
+      },
+    },
+    meta: metaFile.emptyMeta(),
+    pluginId: "minih.super-agent",
+    now: () => NOW,
+    setTimer: () => 1,
+    clearTimer: () => undefined,
+  });
+  await failing.start();
+  await assert.rejects(() => failing.archive("review"), (error) => {
+    assert.equal(error.code, "INVALID_STATE");
+    assert.match(error.message, /unpushed/);
+    return true;
+  });
+  failing.stop();
 });
 
 test("creating a task reads the ledger before it answers, so the form's row exists", async () => {
@@ -395,15 +577,11 @@ test("stopping clears the timers and schedules nothing more", async () => {
   assert.deepEqual(h.store.activeClients(), []);
 });
 
-test("a task the ledger drops leaves the snapshot and its ending goes with it", async () => {
+test("a task the ledger drops leaves the snapshot", async () => {
   const h = harness({ tasks: [row({ taskId: "a", stage: "working" })] });
   await h.store.start();
-  h.ledger.tasks = [row({ taskId: "a", stage: "failed" })];
-  await h.store.refresh();
-  assert.deepEqual(Object.keys(h.meta.endings), ["a"]);
   h.ledger.tasks = [];
   await h.store.refresh();
   assert.equal(h.store.snapshot().tasks.length, 0);
-  assert.deepEqual(h.meta.endings, {});
   h.store.stop();
 });
