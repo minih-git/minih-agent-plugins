@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.9.0
+
+- **A conversation is one row.** Mail that answers earlier mail now sits under one
+  row instead of a streak of `Re:` lines. The panel links messages by the
+  `Message-ID` / `In-Reply-To` / `References` chain the sender already wrote, and
+  falls back to the subject — with `Re:`, `RE:`, `Fw:`, `Fwd:`, `回复:`, `答复:`,
+  `转发:` and the `Re[2]:` form stripped, stacked prefixes included, fullwidth
+  colons counted as colons — only where a mailbox sends no such headers. A row
+  shows the newest message's sender, subject and time, a count of how many messages
+  it holds, and a fold control that reveals them newest first. Nothing is regrouped
+  on the server. A conversation never crosses a mailbox; two conversations that
+  each carry their own id chain stay apart even when they share a subject; a
+  message whose subject is empty never joins anything by it; and a conversation of
+  one message is drawn exactly as before — no fold control, no count.
+- **Two more headers, still a peek.** `IN-REPLY-TO` and `REFERENCES` join the
+  `BODY.PEEK[HEADER.FIELDS (…)]` list an IMAP account fetches and the header block a
+  POP3 account reads with `TOP`, so the grouping costs no extra command and no
+  `\Seen` on the user's mail. `References` is cut to its last 10 ids in the watcher
+  and again in the state file, so a sender that lists a hundred ancestors cannot
+  grow the file. An envelope recorded by 0.8.0 has neither field and loads with an
+  empty reply id and an empty chain — nothing to migrate, no reset — and a re-fetch
+  that knows no headers cannot erase what an earlier one stored.
+- **Unread is a word now, not just a weight.** A row that is unread carries a small
+  `未读` / `Unread` tag beside the sender, painted from each theme's own accent pair
+  and small enough not to change a row's height. Read rows carry no tag: one label
+  tells the reader which mail is new, both would tell them nothing. A folded
+  conversation is unread while any message in it is, so folding a reply cannot hide
+  mail, and the tag follows every change at once — opening a message, marking one
+  read or unread, and **Mark all as read**.
+- Search and filters still match one message at a time: a conversation is drawn when
+  any of its messages matches, and then holds the messages that did.
+  <kbd>j</kbd>/<kbd>k</kbd> step through one row per folded conversation and one row
+  per message once it is open. A conversation's row offers the star and the delete
+  of its newest message but no read toggle — one click there could not say whose
+  read state it changed, and the row is already telling you the conversation's.
+- The agent's four tools are unchanged: `mail_list_messages` still answers message
+  by message, and no tool output gained a field. No new permission, no Desktop
+  version change, and the state file's format only gained two optional fields.
+
 ## 0.8.0
 
 - **A message is downloaded once.** Opening a message keeps the bytes the server

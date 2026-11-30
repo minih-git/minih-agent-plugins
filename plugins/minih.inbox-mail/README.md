@@ -186,10 +186,31 @@ A few properties are deliberate:
   week / Earlier**. Each row shows a colored initials avatar (one colour per
   sender address, in both themes), the sender, a short time (a clock time today, a
   weekday this week, a date this year, a full date before that), the subject, one
-  line of the message's own text, and small tags for a star and an attachment.
-  Hovering a row — or reaching it from the keyboard — reveals its quick actions:
-  read/unread, star, delete. With one mailbox selected, **Load older mail** at the
-  bottom walks further back (50 at a time, up to the 200-message list limit).
+  line of the message's own text, and small tags for a star and an attachment. A
+  row that is unread says so with one small **Unread** / **未读** tag beside the
+  sender; a read row carries none, so that tag is the one thing to scan the list
+  for. Hovering a row — or reaching it from the keyboard — reveals its quick
+  actions: read/unread, star, delete. With one mailbox selected, **Load older
+  mail** at the bottom walks further back (50 at a time, up to the 200-message list
+  limit).
+- **One row per conversation** — a message that answers another one is folded
+  under it instead of arriving as another `Re:` line. The row shows the newest
+  message's sender, subject and time, a count of how many messages it holds, and a
+  fold control that reveals them, newest first. The link comes from the mail's own
+  headers — `Message-ID`, `In-Reply-To`, `References` — and only where a mailbox
+  sends none does the subject decide, with `Re:`, `Fw:`, `回复:`, `转发:` and their
+  variants stripped, stacked prefixes included. A conversation never crosses a
+  mailbox, two conversations that carry different id chains never merge even when
+  the subject is the same, and a message that stands alone is drawn exactly as it
+  was before (no fold control, no count). A folded conversation reads as unread
+  while any message in it is, so folding a reply cannot hide it; opening a message,
+  marking one read or unread, and **Mark all as read** update that at once. Search
+  and filters still match one message: a conversation appears when any of its
+  messages matches, and then holds just those.
+  Such a row's quick actions cover the star and the delete of its newest message,
+  not read/unread: one click there could not say which message's state it changed,
+  and the row is already saying what the conversation's is. Unfold it and every
+  message inside has its own pair again.
 - **Reading pane (right)** — the subject, the sender's avatar, name and address,
   the full timestamp, the account, and a folded **to me / to me and N more** line
   that expands into the To and Cc lists. The toolbar is icon buttons with tooltips
@@ -372,9 +393,11 @@ account is polled instead of connected:
 
 - While watching, an IMAP account selects the inbox and for new mail reads the
   envelope, a few headers — `BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE
-  MESSAGE-ID CONTENT-TYPE CONTENT-TRANSFER-ENCODING IMPORTANCE X-PRIORITY
-  X-MSMail-Priority)]` — its `BODYSTRUCTURE` (only to know whether it has an
-  attachment) and the first 4 KiB of the text, all in one `FETCH`. `PEEK` is the
+  MESSAGE-ID IN-REPLY-TO REFERENCES CONTENT-TYPE CONTENT-TRANSFER-ENCODING
+  IMPORTANCE X-PRIORITY X-MSMail-Priority)]` — its `BODYSTRUCTURE` (only to know
+  whether it has an attachment) and the first 4 KiB of the text, all in one
+  `FETCH`. The two reply headers are what puts a conversation on one row, and they
+  cost nothing: they arrive in the same peek. `PEEK` is the
   point: the other form would mark every message the plugin looks at as read; the
   one `STORE` of `\Seen` happens only after a body you opened has arrived. A POP3
   account asks for the headers plus twelve body lines (`TOP n 12`, or a capped
@@ -397,9 +420,11 @@ account is polled instead of connected:
   most 500), the Message-IDs it has already reported (at most 200), the digest
   queue, the last error, and the envelope of the newest 200 messages (sender,
   subject, up to 20 To and 20 Cc addresses, time, flags, whether it has an
-  attachment, and **at most 140 characters of plain-text summary** taken from
-  those first bytes). The file is replaced atomically, so a crash cannot leave
-  half a JSON document behind.
+  attachment, the `In-Reply-To` id and at most 10 `References` ids that put a
+  conversation on one row, and **at most 140 characters of plain-text summary**
+  taken from those first bytes). An envelope recorded by 0.8.0 has no reply ids and
+  loads as it always did: nothing to migrate, and no field it must have. The file is
+  replaced atomically, so a crash cannot leave half a JSON document behind.
 - Beside it, in `body-cache/`, it keeps the message bodies you opened: one file per
   message, named by a SHA-256 of the account and the message key, with an
   `index.json` that records each body's size and when it was last opened. The

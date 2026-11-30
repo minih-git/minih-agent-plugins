@@ -68,11 +68,12 @@ test("a fetch asks for headers, a capped text preview and the structure, never t
   const [item] = await session.fetch([1]);
   assert.equal(item.uid, 1);
   const fetchLine = server.sentLines.find((line) => line.includes("UID FETCH"));
-  // The headers, the type and encoding the preview needs, and the structure that
-  // says whether there is an attachment: one command, no second round trip.
+  // The headers, the type and encoding the preview needs, the two that name the
+  // conversation a reply belongs to, and the structure that says whether there is
+  // an attachment: one command, no second round trip.
   assert.match(
     fetchLine,
-    /BODY\.PEEK\[HEADER\.FIELDS \(FROM SUBJECT DATE MESSAGE-ID CONTENT-TYPE CONTENT-TRANSFER-ENCODING IMPORTANCE X-PRIORITY X-MSMail-Priority\)\]/,
+    /BODY\.PEEK\[HEADER\.FIELDS \(FROM SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES CONTENT-TYPE CONTENT-TRANSFER-ENCODING IMPORTANCE X-PRIORITY X-MSMail-Priority\)\]/,
   );
   assert.match(fetchLine, /BODYSTRUCTURE/);
   // A capped peek of the text, which is what the list's summary is built from.

@@ -32,13 +32,13 @@ const HOSTNAME = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
 const CONTRIB_ID = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
 const localized = (value) => Boolean(value && typeof value === "object" && value.en && value["zh-CN"]);
 
-test("the plugin is published as minih.inbox-mail 0.8.0, named Mail Assistant, versioned with its package", () => {
+test("the plugin is published as minih.inbox-mail 0.9.0, named Mail Assistant, versioned with its package", () => {
   assert.equal(manifest.schemaVersion, 1);
   assert.equal(manifest.id, "minih.inbox-mail", "the id is what installed users' data hangs off");
   assert.equal(manifest.name, "Mail Assistant");
   assert.equal(manifest.i18n.en.name, "Mail Assistant");
   assert.equal(manifest.i18n["zh-CN"].name, "邮件助手");
-  assert.equal(manifest.version, "0.8.0");
+  assert.equal(manifest.version, "0.9.0");
   assert.equal(manifest.version, pkg.version);
   assert.equal(manifest.main, "main.js");
   assert.ok(exists(manifest.main), "the entry point must be in the tree");
@@ -360,6 +360,12 @@ test("the safety notes describe the panel honestly, in both languages", () => {
   // The one-line preview and the recipients it now keeps, and their bounds.
   assert.match(en, /at most 140 characters of plain-text summary/);
   assert.match(en, /few headers \(sender, subject, to, cc, date, Message-ID/);
+  // Since 0.9.0 the header list carries the two reply headers, and the panel says
+  // what it does with them: one row per conversation, nothing changed on a server.
+  assert.match(en, /date, Message-ID, In-Reply-To, References, content type and encoding/);
+  assert.match(en, /the In-Reply-To and References ids that keep a conversation on one row/);
+  assert.match(en, /at most 10 of the latter/);
+  assert.match(en, /falls back to the subject without its Re:\/Fw:\/回复:\/转发: prefixes only where the headers say nothing/);
   assert.match(en, /up to 20 to and 20 cc addresses/);
   // Delete and archive: what they send, and what they refuse to send.
   assert.match(en, /UID MOVE <uid> <trash>/);

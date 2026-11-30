@@ -582,3 +582,51 @@ test("the panel shows what the body cache holds and can empty it, in both langua
   assert.match(styleSource, /\.cache-foot \{[^}]*position: sticky;/);
   assert.match(styleSource, /\.cache-foot \{[^}]*background: var\(--bg-panel\);/);
 });
+
+test("an unread row carries one tag, a read row none, and a conversation one count", () => {
+  // The row asks the conversation for its state, so a folded reply cannot hide an
+  // unread message underneath it.
+  assert.match(appSource, /const unread = thread \? thread\.unread : message\.unread === true;/);
+  // One tag, and only for the state a reader is scanning for.
+  assert.match(appSource, /if \(unread\) top\.append\(el\("span", \{ class: "mail-unread", text: table\.rowUnread \}\)\);/);
+  // A single-message row keeps the shape it always had: no fold control, no count.
+  assert.match(appSource, /function threadRows\(thread\) \{\s*if \(thread\.count <= 1\) return \[mailRow\(thread\.latest\)\];/);
+  assert.match(appSource, /class: `thread-toggle\$\{open \? " is-open" : ""\}`/);
+  assert.match(appSource, /el\("span", \{ class: "mail-count", title: table\.threadCount\(thread\.count\)/);
+  // Opening, folding, marking read and marking all read all end in a re-read of the
+  // snapshot, so the tag cannot go stale.
+  for (const call of ["openMessage", "setFlag", "markAllRead"]) {
+    assert.match(appSource, new RegExp(`async function ${call}\\(`), `${call} exists`);
+  }
+  assert.match(appSource, /if \(state\.expanded\.has\(id\)\) state\.expanded\.delete\(id\);\n\s*else state\.expanded\.add\(id\);/);
+  // A conversation's row keeps the star and the delete, and leaves the read toggle to
+  // the messages inside it: one click on the row cannot say whose state it changed.
+  assert.match(appSource, /if \(!grouped\) \{\s*quick\.append\(/);
+  // The words exist in both languages, and the count is a sentence with a number in it.
+  for (const locale of ["en", "zh-CN"]) {
+    const table = strings(locale);
+    assert.equal(typeof table.rowUnread, "string", `${locale}.rowUnread`);
+    assert.ok(table.rowUnread.length);
+    assert.equal(typeof table.threadCount, "function", `${locale}.threadCount`);
+    assert.ok(table.threadCount(3).includes("3"));
+    assert.ok(table.threadExpand.length);
+    assert.ok(table.threadCollapse.length);
+  }
+  // The tag is a small pill painted from each theme's own accent pair: legible on
+  // paper and on slate, and short enough not to change a row's height.
+  const tag = ruleBlock(".mail-unread");
+  assert.match(tag, /background: var\(--accent-soft\)/);
+  assert.match(tag, /color: var\(--accent\)/);
+  assert.match(tag, /font-size: 10px/);
+  assert.match(tag, /line-height: 15px/);
+  assert.match(tag, /flex: none/);
+  for (const selector of [":root", ':root[data-theme="light"]']) {
+    const block = ruleBlock(selector);
+    assert.match(block, /--accent:/, `${selector} carries the tag's ink`);
+    assert.match(block, /--accent-soft:/, `${selector} carries the tag's background`);
+  }
+  // The count chip and the indented messages of an open conversation.
+  assert.match(ruleBlock(".mail-count"), /border-radius: 999px/);
+  assert.match(ruleBlock(".mail.is-thread-member"), /margin-left: 18px/);
+  assert.match(styleSource, /\.thread-toggle\.is-open \.icon \{\s*transform: rotate\(90deg\);/);
+});

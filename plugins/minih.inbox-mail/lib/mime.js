@@ -37,6 +37,16 @@ const CHARSET_ALIASES = new Map([
   ["latin1", "iso-8859-1"],
 ]);
 
+/**
+ * How many `References` ids one message keeps.
+ *
+ * Ten is enough to name the last few turns of a conversation and small enough that
+ * 200 stored envelopes cannot be inflated by a sender that lists a hundred
+ * ancestors. The panel reads the same number, so a thread is bounded where it is
+ * stored, not where it is drawn.
+ */
+const MAX_MESSAGE_IDS = 10;
+
 function normalizeCharset(charset) {
   const name = String(charset ?? "").trim().toLowerCase().replace(/^"|"$/g, "");
   if (!name) return "utf-8";
@@ -181,16 +191,49 @@ function parseHeaders(buffer) {
   return headers;
 }
 
+/**
+ * The message ids a `Message-ID`, `In-Reply-To` or `References` header names.
+ *
+ * `References` can carry a whole ancestry and a server can send anything, so the
+ * list is bounded and keeps the *last* ids: those are the ones nearest the message
+ * that carries them, which is what a thread needs. Parsing is forgiving about a
+ * missing angle bracket, which is common in the wild, but it never invents an id
+ * out of prose: a value without an `@` is dropped rather than guessed at.
+ */
+function messageIds(value, limit = MAX_MESSAGE_IDS) {
+  const source = String(value ?? "");
+  const found = [];
+  const add = (raw) => {
+    const id = String(raw ?? "").trim();
+    if (!id || !id.includes("@")) return;
+    found.push(`<${id.replace(/^<|>$/g, "").trim()}>`);
+  };
+  const angled = /<([^<>]+)>/g;
+  let match = angled.exec(source);
+  while (match) {
+    add(match[1]);
+    match = angled.exec(source);
+  }
+  // An unbracketed id (`abc@example.com`) is all some senders write; whitespace or
+  // a comma separates those, and the bracketed ones are already accounted for.
+  if (!found.length) {
+    for (const word of source.split(/[\s,]+/)) add(word);
+  }
+  return found.slice(-Math.max(1, limit));
+}
+
 function headerValue(headers, name) {
   const value = headers.get(String(name).toLowerCase());
   return value === undefined ? "" : decodeEncodedWords(value);
 }
 
 module.exports = {
+  MAX_MESSAGE_IDS,
   decodeBytes,
   decodeEncodedWords,
   decodeQEncoding,
   headerValue,
+  messageIds,
   normalizeCharset,
   parseHeaders,
 };

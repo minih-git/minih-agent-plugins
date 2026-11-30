@@ -123,3 +123,50 @@ test("the POP3 read mark is local, bounded, and survives a reload", () => {
   store.clearReadLocally(state, "pop3:A");
   assert.equal(store.hasReadLocally(state, "pop3:A"), false, "mark unread drops the local mark");
 });
+
+test("the conversation headers are stored bounded, and an older envelope loads without them", () => {
+  const state = store.emptyState();
+  const ancestors = Array.from({ length: 30 }, (_, index) => `<r${index}@example.com>`);
+  store.recordEnvelope(state, {
+    key: "<1@example.com>",
+    uid: 1,
+    uidValidity: 7,
+    messageId: "<1@example.com>",
+    inReplyTo: "<root@example.com>",
+    references: ancestors,
+    receivedAt: 1,
+  });
+  const [envelope] = state.messages;
+  assert.equal(envelope.inReplyTo, "<root@example.com>");
+  assert.equal(envelope.references.length, 10, "a conversation cannot grow the file without a bound");
+  assert.equal(envelope.references.at(-1), "<r29@example.com>", "the ids nearest the message are kept");
+
+  // A later sighting that knows no headers (a summary-only refresh) cannot erase what
+  // the first one paid for.
+  store.recordEnvelope(state, { key: "<1@example.com>", uid: 1, uidValidity: 7, receivedAt: 1 });
+  assert.equal(state.messages[0].inReplyTo, "<root@example.com>");
+  assert.deepEqual(state.messages[0].references, envelope.references);
+
+  // An envelope written by 0.8.x has neither field: it loads, with no conversation.
+  const old = store.normalizeState({
+    messages: [{ key: "<2@example.com>", uid: 2, subject: "old", receivedAt: 2 }],
+  });
+  assert.equal(old.messages.length, 1, "an old envelope is not dropped for missing a new field");
+  assert.equal(old.messages[0].inReplyTo, "");
+  assert.deepEqual(old.messages[0].references, []);
+
+  // And a hand-edited file cannot smuggle a chain in: an id has to look like one.
+  const handEdited = store.normalizeState({
+    messages: [
+      {
+        key: "<3@example.com>",
+        uid: 3,
+        inReplyTo: "not an id",
+        references: ["<kept@example.com>", "", "nonsense"],
+        receivedAt: 3,
+      },
+    ],
+  });
+  assert.equal(handEdited.messages[0].inReplyTo, "");
+  assert.deepEqual(handEdited.messages[0].references, ["<kept@example.com>"]);
+});

@@ -10,7 +10,7 @@ import {
   fileKind,
   formatBytes,
   fullTime,
-  groupMessages,
+  groupThreads,
   initials,
   keyboardAction,
   matchesQuery,
@@ -18,6 +18,7 @@ import {
   sameMessage,
   shortTime,
   stepIndex,
+  baseSubject,
   chipLabel,
   isValidAddress,
   parseRecipientInput,
@@ -129,50 +130,221 @@ test("a search matches sender, subject and preview, word by word", () => {
 
 test("the list is filtered, searched and grouped in one pass", () => {
   const messages = [
-    message({ uid: 1, key: "a", receivedAt: NOW - 1000 }),
-    message({ uid: 2, key: "b", receivedAt: NOW - DAY, unread: false }),
-    message({ uid: 3, key: "c", receivedAt: NOW - 3 * DAY, starred: true, unread: false, accountId: "acc_2" }),
-    message({ uid: 4, key: "d", receivedAt: NOW - 40 * DAY, important: true, unread: false }),
+    message({ uid: 1, key: "a", subject: "Quarterly numbers", receivedAt: NOW - 1000 }),
+    message({ uid: 2, key: "b", subject: "Lunch on Friday", receivedAt: NOW - DAY, unread: false }),
+    message({ uid: 3, key: "c", subject: "发票", receivedAt: NOW - 3 * DAY, starred: true, unread: false, accountId: "acc_2" }),
+    message({ uid: 4, key: "d", subject: "Old news", receivedAt: NOW - 40 * DAY, important: true, unread: false }),
   ];
+  // One conversation per message here, so a group's rows are their newest messages.
+  const keys = (groups) => groups.flatMap((group) => group.items.map((thread) => thread.latest.key));
 
-  const all = groupMessages(messages, { now: NOW });
+  const all = groupThreads(messages, { now: NOW });
   assert.deepEqual(all.map((group) => group.id), ["today", "yesterday", "thisWeek", "earlier"]);
-  assert.deepEqual(all[0].items.map((one) => one.key), ["a"]);
+  assert.deepEqual(all[0].items.map((thread) => thread.latest.key), ["a"]);
 
   // One mailbox only.
-  const one = groupMessages(messages, { accountId: "acc_2", now: NOW });
-  assert.deepEqual(one.flatMap((group) => group.items.map((item) => item.key)), ["c"]);
+  assert.deepEqual(keys(groupThreads(messages, { accountId: "acc_2", now: NOW })), ["c"]);
 
   // Each filter, and an empty group is dropped rather than drawn as a heading.
-  assert.deepEqual(
-    groupMessages(messages, { filter: "unread", now: NOW }).flatMap((group) => group.items.map((item) => item.key)),
-    ["a"],
-  );
-  assert.deepEqual(
-    groupMessages(messages, { filter: "starred", now: NOW }).flatMap((group) => group.items.map((item) => item.key)),
-    ["c"],
-  );
-  assert.deepEqual(
-    groupMessages(messages, { filter: "important", now: NOW }).flatMap((group) => group.items.map((item) => item.key)),
-    ["d"],
-  );
-  assert.deepEqual(groupMessages(messages, { query: "nothing here", now: NOW }), []);
-  assert.deepEqual(groupMessages([], { now: NOW }), []);
+  assert.deepEqual(keys(groupThreads(messages, { filter: "unread", now: NOW })), ["a"]);
+  assert.deepEqual(keys(groupThreads(messages, { filter: "starred", now: NOW })), ["c"]);
+  assert.deepEqual(keys(groupThreads(messages, { filter: "important", now: NOW })), ["d"]);
+  assert.deepEqual(groupThreads(messages, { query: "nothing here", now: NOW }), []);
+  assert.deepEqual(groupThreads([], { now: NOW }), []);
 });
 
-test("j and k walk the rows the list actually shows", () => {
+test("a reply joins the message its headers name, whatever its subject says", () => {
   const messages = [
-    message({ uid: 1, key: "a", receivedAt: NOW - 1000 }),
-    message({ uid: 2, key: "b", receivedAt: NOW - 2000 }),
+    message({ uid: 10, key: "root", messageId: "<10@example.com>", subject: "报价", receivedAt: NOW - 3000 }),
+    message({
+      uid: 11,
+      key: "answer",
+      messageId: "<11@example.com>",
+      inReplyTo: "<10@example.com>",
+      references: ["<10@example.com>"],
+      subject: "Re: 报价",
+      receivedAt: NOW - 2000,
+    }),
+    // The last reply's subject was rewritten by its sender and its `In-Reply-To`
+    // names only the middle message; the `References` chain is what still holds the
+    // whole conversation together.
+    message({
+      uid: 12,
+      key: "rewritten",
+      messageId: "<12@example.com>",
+      inReplyTo: "<11@example.com>",
+      references: ["<10@example.com>", "<11@example.com>"],
+      subject: "价格改了",
+      receivedAt: NOW - 1000,
+    }),
   ];
-  const rows = visibleMessages(messages, { now: NOW });
-  assert.deepEqual(rows.map((one) => one.key), ["a", "b"]);
-  assert.equal(stepIndex(-1, 1, 2), 0, "the first j selects the first row");
-  assert.equal(stepIndex(0, 1, 2), 1);
-  assert.equal(stepIndex(1, 1, 2), 1, "the last row is the end of the list");
-  assert.equal(stepIndex(0, -1, 2), 0);
-  assert.equal(stepIndex(-1, -1, 2), 1, "k from nowhere starts at the end");
+  const threads = groupThreads(messages, { now: NOW }).flatMap((group) => group.items);
+  assert.equal(threads.length, 1, "one conversation, not three rows");
+  assert.deepEqual(threads[0].items.map((one) => one.key), ["rewritten", "answer", "root"], "newest first");
+  assert.equal(threads[0].latest.key, "rewritten");
+  assert.equal(threads[0].count, 3);
+  // The id follows the oldest message, so it survives a new reply arriving.
+  assert.equal(threads[0].id, "acc_1\u0000root");
+});
+
+test("a subject's reply and forward prefixes are the thread a headerless mailbox has", () => {
+  const messages = [
+    message({ uid: 1, key: "a", subject: "合同", receivedAt: NOW - 3000 }),
+    message({ uid: 2, key: "b", subject: "RE: 合同", receivedAt: NOW - 2000 }),
+    message({ uid: 3, key: "c", subject: "Re:  Re:  Fwd:合同 ", receivedAt: NOW - 1000 }),
+    message({ uid: 4, key: "d", subject: "转发：合同", receivedAt: NOW - 500 }),
+  ];
+  const [thread] = groupThreads(messages, { now: NOW })[0].items;
+  assert.deepEqual(thread.items.map((one) => one.key), ["d", "c", "b", "a"]);
+  assert.equal(thread.count, 4);
+
+  assert.equal(baseSubject("Re: RE: Fw: 合同"), "合同");
+  assert.equal(baseSubject("回复：合同"), "合同");
+  assert.equal(baseSubject("Re[2]: 合同"), "合同");
+  assert.equal(baseSubject("  Re :  合同  "), "合同", "spaces around the colon do not matter");
+  // A word that merely starts with "re" is not a prefix.
+  assert.equal(baseSubject("Review: 合同"), "Review: 合同");
+  assert.equal(baseSubject("Budget"), "Budget");
+});
+
+test("two conversations that carry their own id chains are not merged by subject", () => {
+  const messages = [
+    message({ uid: 1, key: "a1", messageId: "<a1@example.com>", subject: "发票", receivedAt: NOW - 4000 }),
+    message({
+      uid: 2,
+      key: "a2",
+      messageId: "<a2@example.com>",
+      inReplyTo: "<a1@example.com>",
+      references: ["<a1@example.com>"],
+      subject: "Re: 发票",
+      receivedAt: NOW - 3000,
+    }),
+    message({ uid: 3, key: "b1", messageId: "<b1@example.com>", subject: "发票", receivedAt: NOW - 2000 }),
+    message({
+      uid: 4,
+      key: "b2",
+      messageId: "<b2@example.com>",
+      inReplyTo: "<b1@example.com>",
+      references: ["<b1@example.com>"],
+      subject: "Re: 发票",
+      receivedAt: NOW - 1000,
+    }),
+  ];
+  const threads = groupThreads(messages, { now: NOW }).flatMap((group) => group.items);
+  assert.deepEqual(threads.map((thread) => thread.items.map((one) => one.key)), [
+    ["b2", "b1"],
+    ["a2", "a1"],
+  ]);
+});
+
+test("a conversation never crosses a mailbox", () => {
+  const messages = [
+    message({
+      uid: 1,
+      key: "a",
+      accountId: "acc_1",
+      messageId: "<a@example.com>",
+      subject: "报价",
+      receivedAt: NOW - 3000,
+    }),
+    // The same subject in another mailbox, and an id chain that names the other
+    // mailbox's message: neither may pull the two together.
+    message({
+      uid: 2,
+      key: "b",
+      accountId: "acc_2",
+      messageId: "<b@example.com>",
+      inReplyTo: "<a@example.com>",
+      references: ["<a@example.com>"],
+      subject: "Re: 报价",
+      receivedAt: NOW - 2000,
+    }),
+  ];
+  const threads = groupThreads(messages, { now: NOW }).flatMap((group) => group.items);
+  assert.deepEqual(threads.map((thread) => thread.items.map((one) => one.key)), [["b"], ["a"]]);
+  assert.deepEqual(threads.map((thread) => thread.accountId), ["acc_2", "acc_1"]);
+});
+
+test("messages with no subject are never merged by one", () => {
+  const messages = [
+    message({ uid: 1, key: "a", subject: "", receivedAt: NOW - 2000 }),
+    message({ uid: 2, key: "b", subject: "", receivedAt: NOW - 1000 }),
+    message({ uid: 3, key: "c", subject: "   ", receivedAt: NOW - 500 }),
+  ];
+  const threads = groupThreads(messages, { now: NOW }).flatMap((group) => group.items);
+  assert.equal(threads.length, 3, "an empty subject says nothing about a conversation");
+});
+
+test("a conversation is unread while any message in it is, and shows its newest", () => {
+  const messages = [
+    message({ uid: 1, key: "a", subject: "发票", unread: true, receivedAt: NOW - 3000 }),
+    message({ uid: 2, key: "b", subject: "Re: 发票", unread: false, receivedAt: NOW - 2000 }),
+  ];
+  const [thread] = groupThreads(messages, { now: NOW })[0].items;
+  assert.equal(thread.count, 2);
+  assert.equal(thread.latest.key, "b", "the row is the newest message");
+  assert.equal(thread.unread, true, "one unread reply makes the conversation unread");
+  assert.equal(thread.unreadCount, 1);
+
+  // Reading that one clears the tag again.
+  const read = [{ ...messages[0], unread: false }, messages[1]];
+  assert.equal(groupThreads(read, { now: NOW })[0].items[0].unread, false);
+});
+
+test("a filter or a search matches one message and shows the conversation holding it", () => {
+  const messages = [
+    message({ uid: 1, key: "a", subject: "发票", unread: false, summary: "第一封", receivedAt: NOW - 3000 }),
+    message({ uid: 2, key: "b", subject: "Re: 发票", unread: true, summary: "第二封", receivedAt: NOW - 2000 }),
+    message({ uid: 3, key: "c", subject: "报价", unread: false, summary: "第三封", receivedAt: NOW - 1000 }),
+  ];
+  const unread = groupThreads(messages, { filter: "unread", now: NOW }).flatMap((group) => group.items);
+  assert.equal(unread.length, 1, "only the conversation with unread mail is drawn");
+  assert.deepEqual(unread[0].items.map((one) => one.key), ["b"], "and it holds the message that matched");
+
+  const found = groupThreads(messages, { query: "第一封", now: NOW }).flatMap((group) => group.items);
+  assert.deepEqual(found.map((thread) => thread.items.map((one) => one.key)), [["a"]]);
+});
+
+test("a conversation sits under the day of its newest message", () => {
+  const messages = [
+    message({ uid: 1, key: "a", subject: "合同", receivedAt: NOW - 3 * DAY }),
+    message({ uid: 2, key: "b", subject: "Re: 合同", receivedAt: NOW - 1000 }),
+  ];
+  const groups = groupThreads(messages, { now: NOW });
+  assert.deepEqual(groups.map((group) => group.id), ["today"]);
+  assert.deepEqual(groups[0].items.map((thread) => thread.latest.key), ["b"]);
+});
+
+test("j and k walk one row per conversation, and every message once it is open", () => {
+  const messages = [
+    message({ uid: 1, key: "a1", subject: "合同", receivedAt: NOW - 3000 }),
+    message({ uid: 2, key: "a2", subject: "Re: 合同", receivedAt: NOW - 1000 }),
+    message({ uid: 3, key: "b", subject: "报价", receivedAt: NOW - 2000 }),
+  ];
+  const [thread] = groupThreads(messages, { now: NOW })[0].items;
+  assert.deepEqual(visibleMessages(messages, { now: NOW }).map((one) => one.key), ["a2", "b"]);
+  assert.deepEqual(
+    visibleMessages(messages, { now: NOW, expanded: [thread.id] }).map((one) => one.key),
+    ["a2", "a1", "b"],
+    "an open conversation is one row per message, newest first",
+  );
+  assert.deepEqual(
+    visibleMessages(messages, { now: NOW, expanded: new Set([thread.id]) }).map((one) => one.key),
+    ["a2", "a1", "b"],
+    "a Set of open ids works the same as an array",
+  );
+
+  const folded = visibleMessages(messages, { now: NOW });
+  assert.equal(stepIndex(-1, 1, folded.length), 0, "the first j selects the first row");
+  assert.equal(stepIndex(0, 1, folded.length), 1);
+  assert.equal(stepIndex(1, 1, folded.length), 1, "the last row is the end of the list");
+  assert.equal(stepIndex(0, -1, folded.length), 0);
+  assert.equal(stepIndex(-1, -1, folded.length), 1, "k from nowhere starts at the end");
   assert.equal(stepIndex(0, 1, 0), -1);
+
+  const open = visibleMessages(messages, { now: NOW, expanded: [thread.id] });
+  assert.equal(stepIndex(0, 1, open.length), 1, "an open conversation adds a step, not a jump");
+  assert.equal(open[stepIndex(0, 1, open.length)].key, "a1");
 });
 
 test("two rows are the same message only when account and key agree", () => {

@@ -124,6 +124,10 @@ function recipientsOf(headers, field) {
  * dedupe key all use, because the message number in `uid` moves between sessions.
  * `preview` is the first lines of the body `TOP` brought along, summarized the
  * same way an IMAP fragment is.
+ *
+ * `inReplyTo` and `references` are read from the same header block: a POP3 mailbox
+ * is where a conversation is most likely to arrive without a thread, and these two
+ * headers are the only way the panel can tell a reply from a new subject.
  */
 function toMessage(headers, entry, preview = null) {
   const received = Date.parse(mime.headerValue(headers, "date"));
@@ -137,6 +141,8 @@ function toMessage(headers, entry, preview = null) {
     receivedAt: Number.isFinite(received) ? received : null,
     to: recipientsOf(headers, "to"),
     cc: recipientsOf(headers, "cc"),
+    inReplyTo: mime.messageIds(mime.headerValue(headers, "in-reply-to"), 1)[0] ?? "",
+    references: mime.messageIds(mime.headerValue(headers, "references")),
     summary: preview && preview.bytes ? summary.summarizeFragment(preview.bytes, preview) : "",
     // POP3 has no `BODYSTRUCTURE`; the header block is all this protocol offers,
     // so the attachment icon stays off rather than guessing.
@@ -321,6 +327,8 @@ function createPop3Watcher(deps) {
             summary: message.summary,
             to: message.to,
             cc: message.cc,
+            inReplyTo: message.inReplyTo,
+            references: message.references,
             hasAttachments: message.hasAttachments,
           });
           if (deps.notify && verdict.level === "alert") {
@@ -521,6 +529,8 @@ function createPop3Watcher(deps) {
               summary: message.summary,
               to: message.to,
               cc: message.cc,
+              inReplyTo: message.inReplyTo,
+              references: message.references,
               hasAttachments: message.hasAttachments,
             });
             messages.push(message);

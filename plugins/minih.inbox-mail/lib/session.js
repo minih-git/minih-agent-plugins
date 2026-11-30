@@ -48,10 +48,15 @@ const DEFAULT_TIMEOUT_MS = 30_000;
  *
  * `CONTENT-TYPE` and `CONTENT-TRANSFER-ENCODING` are here for the preview: the
  * first bytes of the text are useless without knowing which charset and which
- * transfer encoding they were written in.
+ * transfer encoding they were written in. `IN-REPLY-TO` and `REFERENCES` are here
+ * since 0.9.0 so the panel can put the replies of one conversation under one row
+ * without asking for a second fetch, and so a reply's own header says which
+ * message it answers. They are read with the same `BODY.PEEK`, so nothing about
+ * `\Seen` changes.
  */
 const HEADER_FIELDS =
-  "FROM SUBJECT DATE MESSAGE-ID CONTENT-TYPE CONTENT-TRANSFER-ENCODING IMPORTANCE X-PRIORITY X-MSMail-Priority";
+  "FROM SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES CONTENT-TYPE CONTENT-TRANSFER-ENCODING " +
+  "IMPORTANCE X-PRIORITY X-MSMail-Priority";
 /**
  * How much of a new message's text is read for the list's preview.
  *

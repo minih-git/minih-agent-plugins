@@ -696,6 +696,80 @@ input {
   min-width: 0;
 }
 
+/* One sender line can now hold a fold control, the unread tag and a count as well
+ * as the name and the time. Every one of them is a `flex: none` chip, so a row
+ * with a conversation in it is exactly as tall as any other row. */
+
+/* The fold control of a conversation row; a quarter turn says which way it goes. */
+.thread-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--ink-faint);
+  cursor: pointer;
+}
+
+.thread-toggle:hover {
+  background: var(--bg-active);
+  color: var(--ink);
+}
+
+.thread-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.thread-toggle .icon {
+  transition: transform 120ms ease;
+}
+
+.thread-toggle.is-open .icon {
+  transform: rotate(90deg);
+}
+
+/* The one label a row carries for the state a reader is scanning for. Read mail
+ * gets none: the same words on every row would be a column of noise. Both themes
+ * paint it from their own accent pair, so it stays legible on paper and on slate. */
+.mail-unread {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+/* How many messages a conversation holds. */
+.mail-count {
+  flex: none;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-active);
+  color: var(--ink-dim);
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+}
+
+/* The messages an unfolded conversation holds: the same row, indented under the
+ * conversation it belongs to, so the group reads as one thread rather than as
+ * more mail in the inbox. */
+.mail.is-thread-member {
+  margin-left: 18px;
+  box-shadow: inset 2px 0 0 0 var(--line-strong);
+}
+
 /* Truncation belongs on the text itself: a flex container has no text of its
  * own, so `text-overflow` there would clip with no ellipsis. */
 .mail-from-name {

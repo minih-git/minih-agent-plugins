@@ -281,3 +281,44 @@ test("a stopped watcher does not poll behind the user's back", async () => {
   const attempts = harness.connectAttempts;
   await stays(async () => harness.connectAttempts > attempts, { ms: 60, label: "a poll after stop" });
 });
+test("the envelope keeps the two headers that name its conversation, bounded", async () => {
+  const server = createFakeServer({ uidNext: 1 });
+  const harness = createHarness(server, { settings: SETTINGS });
+  try {
+    await harness.watcher.checkNow();
+    const ancestors = Array.from({ length: 15 }, (_, index) => `<r${index}@example.com>`).join(" ");
+    server.deliver(
+      message({
+        uid: 1,
+        subject: "Re: 发票",
+        extraHeaders: ["In-Reply-To: <root@example.com>", `References: ${ancestors}`],
+      }),
+    );
+    await harness.watcher.checkNow();
+    const [envelope] = harness.state.messages;
+    assert.equal(envelope.inReplyTo, "<root@example.com>");
+    assert.equal(envelope.references.length, 10, "a long ancestry is bounded");
+    assert.equal(envelope.references.at(-1), "<r14@example.com>", "the ids nearest the message are kept");
+    // Reading those headers is still a peek: nothing was marked read on the way.
+    for (const line of server.sentLines.filter((one) => one.includes("UID FETCH"))) {
+      assert.match(line, /BODY\.PEEK\[HEADER\.FIELDS/);
+    }
+  } finally {
+    await harness.stop();
+  }
+});
+
+test("a message with no reply headers is stored with an empty conversation, not dropped", async () => {
+  const server = createFakeServer({ uidNext: 1 });
+  const harness = createHarness(server, { settings: SETTINGS });
+  try {
+    await harness.watcher.checkNow();
+    server.deliver(message({ uid: 1 }));
+    await harness.watcher.checkNow();
+    const [envelope] = harness.state.messages;
+    assert.equal(envelope.inReplyTo, "");
+    assert.deepEqual(envelope.references, []);
+  } finally {
+    await harness.stop();
+  }
+});

@@ -703,6 +703,12 @@ function createRuntime(deps) {
           from: envelope.from,
           subject: envelope.subject,
           receivedAt: envelope.receivedAt,
+          // Since 0.9.0 the panel groups a conversation under one row. These three
+          // are the headers that make that possible; an envelope stored before
+          // 0.9.0 answers with an empty id and an empty chain.
+          messageId: envelope.messageId,
+          inReplyTo: envelope.inReplyTo,
+          references: envelope.references,
           // IMAP reports the flag; POP3 has none, so "read" there means "opened on
           // this machine". A star has no local equivalent and stays `null`.
           unread: flagsSupported

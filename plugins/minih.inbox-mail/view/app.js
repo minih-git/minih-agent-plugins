@@ -26,7 +26,7 @@ import {
   fileKind,
   formatBytes,
   fullTime,
-  groupMessages,
+  groupThreads,
   initials,
   keyboardAction,
   recipientSummary,
@@ -57,6 +57,13 @@ const state = {
   filter: "all",
   query: "",
   selected: null,
+  /**
+   * The conversations the reader has folded open, by thread id.
+   *
+   * Panel state, not plugin state: which rows someone has unfolded is not a fact
+   * about their mail, so it lives here and starts folded after a reload.
+   */
+  expanded: new Set(),
   reader: null,
   banner: null,
   notice: null,
@@ -172,6 +179,8 @@ const ICONS = {
   sidebar: '<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M6 3v10"/>',
   refresh: '<path d="M13 8a5 5 0 1 1-1.6-3.7"/><path d="M13 2.5V5h-2.5"/>',
   search: '<circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2 14 14"/>',
+  // The fold control of a conversation row; `is-open` rotates it a quarter turn.
+  chevron: '<path d="M6 4 9.5 8 6 12"/>',
   close: '<path d="M4 4l8 8M12 4l-8 8"/>',
   star: '<path d="M8 2.6l1.7 3.5 3.8.5-2.8 2.7.7 3.8L8 11.3l-3.4 1.8.7-3.8-2.8-2.7 3.8-.5z"/>',
   starFilled: '<path d="M8 2.6l1.7 3.5 3.8.5-2.8 2.7.7 3.8L8 11.3l-3.4 1.8.7-3.8-2.8-2.7 3.8-.5z" fill="currentColor"/>',
@@ -614,15 +623,15 @@ function listOptions() {
 function renderList() {
   const table = t();
   const messages = state.snapshot?.messages ?? [];
-  const groups = groupMessages(messages, listOptions());
+  const groups = groupThreads(messages, listOptions());
   const sections = groups.map((group) => {
     const heading = el("h3", { class: "group-title", text: table.groups[group.id] ?? group.id });
-    const rows = group.items.map((message) => mailRow(message));
+    const rows = group.items.flatMap((thread) => threadRows(thread));
     return el("section", { class: "group", dataset: { group: group.id } }, heading, el("ul", { class: "mail-list" }, ...rows));
   });
   nodes.groups.replaceChildren(...sections);
 
-  const visible = visibleMessages(messages, listOptions());
+  const visible = visibleMessages(messages, { ...listOptions(), expanded: state.expanded });
   const empty = visible.length === 0;
   nodes.messagesEmpty.hidden = !empty;
   if (empty) {
@@ -647,27 +656,109 @@ function renderList() {
       : table.loadOlder;
 }
 
-/** One row: avatar, sender, time, subject, preview, tags, and hover actions. */
-function mailRow(message) {
+/**
+ * One conversation's rows: its newest message, plus the rest once the reader has
+ * folded it open.
+ *
+ * A conversation of one message is drawn exactly as before — no fold control, no
+ * count — because there is nothing to unfold and the extra chrome would only cost
+ * the reader's attention.
+ */
+function threadRows(thread) {
+  if (thread.count <= 1) return [mailRow(thread.latest)];
+  const open = state.expanded.has(thread.id);
+  const rows = [mailRow(thread.latest, { thread, open })];
+  if (!open) return rows;
+  for (const message of thread.items.slice(1)) rows.push(mailRow(message, { inThread: true }));
+  return rows;
+}
+
+/**
+ * Fold or unfold one conversation.
+ *
+ * The id is the conversation's oldest message, so a refresh that brings a new reply
+ * leaves the row open where the reader left it.
+ */
+function toggleThread(id) {
+  if (state.expanded.has(id)) state.expanded.delete(id);
+  else state.expanded.add(id);
+  render();
+}
+
+/**
+ * One row: avatar, sender, unread tag, time, subject, preview, tags, and hover
+ * actions.
+ *
+ * `thread` is set on the row that stands for a whole conversation: it carries the
+ * fold control, the message count, and the unread state any of its messages gives
+ * it. `inThread` marks the messages revealed under such a row, which are indented
+ * and keep their own state.
+ */
+function mailRow(message, { thread = null, open = false, inThread = false } = {}) {
   const table = t();
   const account = accountById(message.accountId);
   const sender = message.from?.name || message.from?.address || table.unknownSender;
   const active = sameMessage(state.reader?.source, message);
   const focused = sameMessage(state.selected, message);
+  // A conversation counts as unread while any message in it is: folding a reply
+  // must not hide the mail the reader has not seen yet.
+  const unread = thread ? thread.unread : message.unread === true;
+  const grouped = Boolean(thread) && thread.count > 1;
+  const classes = ["mail", unread ? "is-unread" : "is-read"];
+  if (active) classes.push("is-active");
+  if (focused) classes.push("is-focused");
+  if (grouped) classes.push("is-thread");
+  if (inThread) classes.push("is-thread-member");
   const row = el("li", {
-    class: `mail${message.unread ? " is-unread" : " is-read"}${active ? " is-active" : ""}${focused ? " is-focused" : ""}`,
+    class: classes.join(" "),
     tabIndex: 0,
     role: "option",
     "aria-selected": active ? "true" : "false",
     dataset: { key: message.key, account: message.accountId },
     onClick: () => void openMessage(message),
     onKeydown: (event) => {
+      // The fold control and the quick actions are buttons of their own: a key
+      // pressed inside one of them belongs to it, not to the row.
+      if (event.target !== event.currentTarget) return;
       if (event.key === "Enter" || event.key === " ") {
         event.preventDefault();
         void openMessage(message);
       }
     },
   });
+
+  const top = el("div", { class: "mail-top" });
+  if (grouped) {
+    top.append(
+      el(
+        "button",
+        {
+          type: "button",
+          class: `thread-toggle${open ? " is-open" : ""}`,
+          title: open ? table.threadCollapse : table.threadExpand,
+          "aria-label": open ? table.threadCollapse : table.threadExpand,
+          "aria-expanded": open ? "true" : "false",
+          onClick: (event) => {
+            event.stopPropagation();
+            toggleThread(thread.id);
+          },
+        },
+        icon("chevron"),
+      ),
+    );
+  }
+  top.append(el("span", { class: "mail-from-name", text: sender }));
+  // One tag, for the state a reader is looking for. A read message gets none: a
+  // label on both states is a column of noise, not a difference.
+  if (unread) top.append(el("span", { class: "mail-unread", text: table.rowUnread }));
+  if (message.starred) top.append(el("span", { class: "mail-star", title: table.starred, text: "★" }));
+  if (message.hasAttachments) {
+    top.append(el("span", { class: "mail-tag", title: table.hasAttachment }, icon("paperclip")));
+  }
+  if (grouped) {
+    top.append(el("span", { class: "mail-count", title: table.threadCount(thread.count), text: String(thread.count) }));
+  }
+  top.append(el("span", { class: "mail-time", text: shortTime(message.receivedAt, { locale: state.locale }) }));
 
   const avatarIndex = avatarColor(message.from?.address ?? sender);
   row.append(
@@ -680,16 +771,7 @@ function mailRow(message) {
     el(
       "div",
       { class: "mail-main" },
-      el(
-        "div",
-        { class: "mail-top" },
-        el("span", { class: "mail-from-name", text: sender }),
-        message.starred ? el("span", { class: "mail-star", title: table.starred, text: "★" }) : null,
-        message.hasAttachments
-          ? el("span", { class: "mail-tag", title: table.hasAttachment }, icon("paperclip"))
-          : null,
-        el("span", { class: "mail-time", text: shortTime(message.receivedAt, { locale: state.locale }) }),
-      ),
+      top,
       el("div", { class: "mail-subject", text: message.subject || table.noSubject }),
       el("div", { class: "mail-summary", text: message.summary || "" }),
       el(
@@ -700,15 +782,23 @@ function mailRow(message) {
     ),
   );
 
-  // The quick actions appear on hover and on keyboard focus, and only the ones
-  // the account supports: a POP3 mailbox has no star and no flag to flip.
+  // The quick actions appear on hover and on keyboard focus, and only the ones the
+  // account supports: a POP3 mailbox has no star and no flag to flip. A row that
+  // stands for a whole conversation offers the star and delete but not the read
+  // toggle: one click there cannot say whose read state it changed, and the
+  // conversation's own state is what the row shows. Unfold it and each message has
+  // its own pair again, exactly as a single-message row always had.
   const quick = el("div", { class: "mail-quick" });
   if (message.flagsSupported) {
+    if (!grouped) {
+      quick.append(
+        iconButton(message.unread ? "mailOpen" : "mail", message.unread ? table.markRead : table.markUnread, (event) => {
+          event.stopPropagation();
+          void setFlag(message, message.unread ? "seen" : "unseen");
+        }),
+      );
+    }
     quick.append(
-      iconButton(message.unread ? "mailOpen" : "mail", message.unread ? table.markRead : table.markUnread, (event) => {
-        event.stopPropagation();
-        void setFlag(message, message.unread ? "seen" : "unseen");
-      }),
       iconButton(message.starred ? "starFilled" : "star", message.starred ? table.unstar : table.star, (event) => {
         event.stopPropagation();
         void setFlag(message, message.starred ? "unflagged" : "flagged");
@@ -1506,7 +1596,7 @@ function inField(target) {
 }
 
 function moveSelection(delta) {
-  const rows = visibleMessages(state.snapshot?.messages ?? [], listOptions());
+  const rows = visibleMessages(state.snapshot?.messages ?? [], { ...listOptions(), expanded: state.expanded });
   if (!rows.length) return;
   const current = rows.findIndex((message) => sameMessage(state.selected, message));
   const next = stepIndex(current, delta, rows.length);

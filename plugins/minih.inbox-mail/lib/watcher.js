@@ -60,6 +60,11 @@ function parseInternalDate(value) {
  * flags; the capped `BODY[TEXT]` fragment gives the list's preview; the
  * `BODYSTRUCTURE` says whether there is an attachment. Every one of those came
  * from a `BODY.PEEK`, so the server did not mark the message as read on the way.
+ *
+ * `inReplyTo` and `references` come from the same header fetch and are the two
+ * facts the list needs to keep one conversation on one row; both are bounded by
+ * `mime.messageIds`, so a sender that lists a hundred ancestors cannot inflate
+ * the envelope that is stored for every message.
  */
 function toMessage(item, uidValidity) {
   const headers = mime.parseHeaders(item.headers);
@@ -88,6 +93,8 @@ function toMessage(item, uidValidity) {
       name: mime.decodeEncodedWords(entry.name),
       address: entry.address,
     })),
+    inReplyTo: mime.messageIds(mime.headerValue(headers, "in-reply-to"), 1)[0] ?? "",
+    references: mime.messageIds(mime.headerValue(headers, "references")),
     summary: summary.summarizeFragment(item.text, {
       contentType: mime.headerValue(headers, "content-type"),
       transferEncoding: mime.headerValue(headers, "content-transfer-encoding"),
@@ -178,7 +185,17 @@ function createWatcher(deps) {
    */
   async function handleItems(items, settings, uidValidity, { notifyNow = true } = {}) {
     for (const item of items) {
-      const { message, flags, headers, summary: preview, to, cc, hasAttachments } = toMessage(item, uidValidity);
+      const {
+        message,
+        flags,
+        headers,
+        summary: preview,
+        to,
+        cc,
+        hasAttachments,
+        inReplyTo,
+        references,
+      } = toMessage(item, uidValidity);
       const key = store.messageKey(message);
       const verdict = rules.classify(message, settings, headers);
       // The panel's list is filled here too: one pass over the same envelope the
@@ -196,6 +213,8 @@ function createWatcher(deps) {
         summary: preview,
         to,
         cc,
+        inReplyTo,
+        references,
         hasAttachments,
       });
       if (!notifyNow || !deps.notify) continue;

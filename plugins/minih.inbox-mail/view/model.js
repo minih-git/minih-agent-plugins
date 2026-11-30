@@ -142,24 +142,200 @@ const FILTER_TESTS = {
 };
 
 /**
- * The list, filtered and grouped.
+ * The prefix a reply or a forward puts in front of a subject.
+ *
+ * Mail clients disagree about the spelling — `Re:`, `RE:`, `Aw:`, `回复：`, and the
+ * `Re[2]:` form Outlook writes — and a reply to a reply stacks them
+ * (`Re: RE: Fw: 合同`). Every one of those names the same conversation, so every
+ * one is stripped, repeatedly, with the fullwidth colon counted as a colon.
+ */
+const SUBJECT_PREFIX =
+  /^\s*(?:re|aw|sv|vs|antw|fwd?|wg|回复|答复|回覆|转发|轉發|转寄)\s*(?:\[\d+\])?\s*[:：]\s*/i;
+/** How many stacked prefixes one subject can carry; anything deeper is left alone. */
+const SUBJECT_PREFIX_DEPTH = 8;
+
+/**
+ * A subject with its reply and forward prefixes removed, and its whitespace
+ * collapsed: the text two messages of one conversation agree on.
+ */
+export function baseSubject(subject) {
+  let text = String(subject ?? "");
+  for (let depth = 0; depth < SUBJECT_PREFIX_DEPTH; depth += 1) {
+    const stripped = text.replace(SUBJECT_PREFIX, "");
+    if (stripped === text) break;
+    text = stripped;
+  }
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** A message id as one comparable string: `<id@host>` in lower case, or `""`. */
+function idOf(value) {
+  const source = String(value ?? "").trim();
+  if (!source) return "";
+  const angled = /<([^<>]+)>/.exec(source);
+  const raw = (angled ? angled[1] : source).replace(/^<|>$/g, "").trim();
+  return raw ? `<${raw.toLowerCase()}>` : "";
+}
+
+/** A stored `references` list, however it was written. */
+function referencesOf(message) {
+  const raw = message?.references;
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === "string") return raw.split(/[\s,]+/);
+  return [];
+}
+
+/**
+ * Every id a message can be linked by: its own, the one it answers, and its chain.
+ *
+ * Two messages that share any of these are the same conversation even when their
+ * subjects were edited, which is the half of the rule a subject can never prove.
+ */
+function threadIds(message) {
+  const ids = [];
+  for (const value of [message?.messageId, message?.inReplyTo, ...referencesOf(message)]) {
+    const id = idOf(value);
+    if (id) ids.push(id);
+  }
+  return ids;
+}
+
+/** Union-find over message positions, so one conversation is one root. */
+function createGroups(size) {
+  const parent = Array.from({ length: size }, (_, index) => index);
+  const find = (index) => {
+    let root = index;
+    while (parent[root] !== root) root = parent[root];
+    let step = index;
+    while (parent[step] !== root) {
+      const next = parent[step];
+      parent[step] = root;
+      step = next;
+    }
+    return root;
+  };
+  const union = (one, other) => {
+    const left = find(one);
+    const right = find(other);
+    if (left !== right) parent[right] = left;
+  };
+  return { find, union };
+}
+
+/** Newest first; a UID only decides between two messages of the same second. */
+function byNewest(one, other) {
+  return (other.receivedAt ?? 0) - (one.receivedAt ?? 0) || (other.uid ?? 0) - (one.uid ?? 0);
+}
+
+/**
+ * One mailbox's messages as conversations, newest first inside each.
+ *
+ * The thread headers decide first: a `References` chain or an `In-Reply-To` that
+ * names a message in this mailbox is a fact. The subject decides only where the
+ * headers say nothing, because two different conversations can share a subject
+ * ("Re: 发票") and merging those would hide mail instead of grouping it. A
+ * conversation whose id chain is linked is never merged by subject into another
+ * one; a message with no chain at all joins the subject's conversation when there
+ * is exactly one.
+ */
+function threadsOfAccount(entries) {
+  const { find, union } = createGroups(entries.length);
+  const byId = new Map();
+  entries.forEach((entry, index) => {
+    for (const id of threadIds(entry)) {
+      const first = byId.get(id);
+      if (first === undefined) byId.set(id, index);
+      else union(first, index);
+    }
+  });
+
+  const bySubject = new Map();
+  entries.forEach((entry, index) => {
+    const subject = baseSubject(entry.subject).toLowerCase();
+    if (!subject) return;
+    const list = bySubject.get(subject);
+    if (list) list.push(index);
+    else bySubject.set(subject, [index]);
+  });
+  const sizes = new Map();
+  entries.forEach((_, index) => {
+    const root = find(index);
+    sizes.set(root, (sizes.get(root) ?? 0) + 1);
+  });
+  for (const list of bySubject.values()) {
+    if (list.length < 2) continue;
+    const linked = new Set(list.map((index) => find(index)).filter((root) => (sizes.get(root) ?? 0) > 1));
+    if (linked.size > 1) continue;
+    const [first, ...rest] = list;
+    for (const index of rest) union(first, index);
+  }
+
+  const groups = new Map();
+  entries.forEach((entry, index) => {
+    const root = find(index);
+    const list = groups.get(root);
+    if (list) list.push(entry);
+    else groups.set(root, [entry]);
+  });
+  return [...groups.values()].map((list) => {
+    list.sort(byNewest);
+    const oldest = list[list.length - 1];
+    return {
+      // Named after the oldest message, so a conversation keeps its name while new
+      // mail arrives and the panel's open rows survive a refresh.
+      id: `${oldest.accountId}\u0000${oldest.key}`,
+      accountId: oldest.accountId,
+      messages: list,
+    };
+  });
+}
+
+/**
+ * The list as conversations: one row per conversation, newest first.
+ *
+ * A conversation never crosses a mailbox: `Re: 报价` in two accounts is two
+ * conversations, because the two mailboxes have separate histories and the reader
+ * is looking at one of them. Search and filter match one message at a time — a
+ * conversation is shown when any of its messages passes, and then carries the
+ * messages that passed, so an unread filter expands to the unread replies.
  *
  * @returns `[{ id, items }]` in display order, empty groups dropped.
  */
-export function groupMessages(messages, { accountId = "all", filter = "all", query = "", now = Date.now() } = {}) {
+export function groupThreads(messages, { accountId = "all", filter = "all", query = "", now = Date.now() } = {}) {
   const test = FILTER_TESTS[filter] ?? FILTER_TESTS.all;
-  const buckets = new Map(DAY_GROUPS.map((id) => [id, []]));
+  const accounts = new Map();
   for (const message of Array.isArray(messages) ? messages : []) {
+    if (!message) continue;
     if (accountId !== "all" && message.accountId !== accountId) continue;
-    if (!test(message)) continue;
-    if (!matchesQuery(message, query)) continue;
-    const bucket = buckets.get(dayGroup(message.receivedAt, now));
-    if (bucket) bucket.push(message);
+    const list = accounts.get(message.accountId);
+    if (list) list.push(message);
+    else accounts.set(message.accountId, [message]);
   }
-  return DAY_GROUPS.filter((id) => (buckets.get(id) ?? []).length > 0).map((id) => ({
-    id,
-    items: buckets.get(id),
-  }));
+
+  const threads = [];
+  for (const entries of accounts.values()) {
+    for (const thread of threadsOfAccount(entries)) {
+      const items = thread.messages.filter((message) => test(message) && matchesQuery(message, query));
+      if (!items.length) continue;
+      threads.push({
+        ...thread,
+        items,
+        latest: items[0],
+        count: items.length,
+        unreadCount: items.filter((message) => message.unread === true).length,
+        unread: items.some((message) => message.unread === true),
+      });
+    }
+  }
+
+  threads.sort((one, other) => byNewest(one.latest, other.latest));
+  const buckets = new Map(DAY_GROUPS.map((id) => [id, []]));
+  for (const thread of threads) {
+    // A conversation sits under the day of its newest visible message.
+    const bucket = buckets.get(dayGroup(thread.latest.receivedAt, now));
+    if (bucket) bucket.push(thread);
+  }
+  return DAY_GROUPS.filter((id) => (buckets.get(id) ?? []).length > 0).map((id) => ({ id, items: buckets.get(id) }));
 }
 
 /**
@@ -184,9 +360,20 @@ export function initials(name, address) {
   return (source.includes("@") ? source.split("@")[0] : first).slice(0, 2).toUpperCase();
 }
 
-/** Every row the current filter shows, flattened: what j/k walks through. */
-export function visibleMessages(messages, options) {
-  return groupMessages(messages, options).flatMap((group) => group.items);
+/**
+ * Every row the current filter shows, flattened: what j/k walks through.
+ *
+ * A conversation is one row while it is folded and one row per message while it is
+ * open, so the keyboard walks exactly what the list shows. `expanded` holds the
+ * conversation ids that are open (a `Set` or an array).
+ */
+export function visibleMessages(messages, options = {}) {
+  const expanded = new Set(options.expanded ?? []);
+  return groupThreads(messages, options).flatMap((group) =>
+    group.items.flatMap((thread) =>
+      thread.items.length === 1 || !expanded.has(thread.id) ? [thread.latest] : thread.items,
+    ),
+  );
 }
 
 /** The row one step up or down, clamped to the list. */

@@ -321,6 +321,10 @@ export function createFakeServer(options = {}) {
       // preview: the first bytes of the body, never the whole message.
       const textCap = /BODY\.PEEK\[TEXT\]<0\.(\d+)>/i.exec(command);
       const text = textCap ? full.subarray(0, Number(textCap[1])) : full;
+      // The section label answers with the fields the plugin actually asked for,
+      // so a header this file does not know about still comes back labelled the
+      // way a real server would label the reply.
+      const sectionLabel = /BODY\.PEEK\[HEADER\.FIELDS \(([^)]*)\)\]/i.exec(command)?.[1] ?? "";
       const lines = [
         `* ${sequenceOf(entry.uid)} FETCH (UID ${entry.uid}`,
         `FLAGS (${entry.flags.join(" ")})`,
@@ -328,7 +332,7 @@ export function createFakeServer(options = {}) {
         `ENVELOPE (${envelopeOf(entry)})`,
         `RFC822.SIZE ${Buffer.byteLength(rawMessage(entry), "utf8")}`,
         `BODYSTRUCTURE ${structureOf(entry)}`,
-        `BODY[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID CONTENT-TYPE CONTENT-TRANSFER-ENCODING IMPORTANCE X-PRIORITY X-MSMail-Priority)] {${headers.length}}\r\n`,
+        `BODY[HEADER.FIELDS (${sectionLabel})] {${headers.length}}\r\n`,
       ].join(" ");
       push(lines);
       pushBuffer(headers);

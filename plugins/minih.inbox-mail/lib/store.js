@@ -36,6 +36,8 @@
  * session and a UIDVALIDITY does not exist there at all.
  */
 
+const mime = require("./mime");
+
 /** How many reported Message-IDs are kept. */
 const SEEN_LIMIT = 200;
 /**
@@ -92,6 +94,21 @@ function emptyState() {
 function text(value, limit) {
   const source = typeof value === "string" ? value : "";
   return source.length > limit ? source.slice(0, limit) : source;
+}
+
+/**
+ * The `In-Reply-To`/`References` ids one envelope keeps, bounded.
+ *
+ * The header parsing is `mime.messageIds` so a value written by a watcher and a
+ * value read back from an old state file are normalised the same way; the bound is
+ * that module's own, and each id is cut like every other stored string.
+ */
+function normalizeMessageIds(raw) {
+  const list = [];
+  for (const value of Array.isArray(raw) ? raw : [raw]) {
+    for (const id of mime.messageIds(value)) list.push(text(id, MAX_MESSAGE_ID));
+  }
+  return list.slice(-mime.MAX_MESSAGE_IDS);
 }
 
 /** A UIDL is printable ASCII without whitespace, at most 70 characters. */
@@ -154,6 +171,12 @@ function normalizeEnvelope(raw) {
     summary: text(raw.summary, MAX_SUMMARY),
     to: normalizeAddresses(raw.to),
     cc: normalizeAddresses(raw.cc),
+    // The two headers that put a reply under the message it answers. They are
+    // stored per envelope, so a thread costs two short strings. An envelope from
+    // before 0.9.0 has neither, and loads with an empty reply id and an empty
+    // chain — that is the normal case for old mail, not a damaged file.
+    inReplyTo: text(normalizeMessageIds(raw.inReplyTo)[0] ?? "", MAX_MESSAGE_ID),
+    references: normalizeMessageIds(raw.references),
     hasAttachments: raw.hasAttachments === true,
   };
 }
@@ -371,6 +394,11 @@ function recordEnvelope(state, envelope) {
       summary: entry.summary || previous.summary,
       to: entry.to.length ? entry.to : previous.to,
       cc: entry.cc.length ? entry.cc : previous.cc,
+      // A "load older" look fetches the same headers, but a message recorded by an
+      // older build has none: a second sighting must not answer for a thread with
+      // nothing when the first one already knew which message it replies to.
+      inReplyTo: entry.inReplyTo || previous.inReplyTo,
+      references: entry.references.length ? entry.references : previous.references,
       hasAttachments: entry.hasAttachments || previous.hasAttachments,
     };
   } else {

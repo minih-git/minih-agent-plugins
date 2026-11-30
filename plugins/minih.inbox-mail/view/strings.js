@@ -116,6 +116,12 @@ const TEXT = {
     archiveMail: "Archive",
     hasAttachment: "Has an attachment",
     rowUnread: "Unread",
+    // A conversation row: how many messages it holds, and the fold control that
+    // reveals them. The count carries a tooltip because a bare number beside a
+    // sender could mean anything.
+    threadCount: (count) => (count === 1 ? "1 message" : `${count} messages`),
+    threadExpand: "Show the messages in this conversation",
+    threadCollapse: "Fold this conversation",
     noSubject: "(no subject)",
     unknownSender: "Unknown sender",
     // Reading pane.
@@ -390,6 +396,9 @@ const TEXT = {
     archiveMail: "归档",
     hasAttachment: "带附件",
     rowUnread: "未读",
+    threadCount: (count) => `${count} 封`,
+    threadExpand: "展开这个会话里的邮件",
+    threadCollapse: "收起这个会话",
     noSubject: "（无主题）",
     unknownSender: "未知发件人",
     readerEmpty: "选一封邮件，在这里读它。",

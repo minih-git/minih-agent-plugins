@@ -224,3 +224,44 @@ test("a message key the maildrop no longer holds is a coded error", async () => 
     await harness.watcher.stop();
   }
 });
+test("a POP3 message keeps the headers that name its conversation", async () => {
+  const server = createFakePop3Server({ messages: [popMessage({ uidl: "AAA" })] });
+  const harness = createHarness(server);
+  try {
+    await harness.watcher.checkNow();
+    // A POP3 mailbox has no thread of its own: these two headers are the only thing
+    // that tells the panel a reply from a new subject.
+    server.deliver(
+      popMessage({
+        uidl: "CCC",
+        subject: "Re: 预算",
+        extraHeaders: [
+          "In-Reply-To: <1@example.com>",
+          "References: <root@example.com> <1@example.com>",
+        ],
+      }),
+    );
+    await harness.watcher.checkNow();
+    const envelope = harness.state.messages.find((entry) => entry.key === "pop3:CCC");
+    assert.ok(envelope);
+    assert.equal(envelope.inReplyTo, "<1@example.com>");
+    assert.deepEqual(envelope.references, ["<root@example.com>", "<1@example.com>"]);
+  } finally {
+    await harness.watcher.stop();
+  }
+});
+
+test("a POP3 message with no reply headers is stored with an empty conversation", async () => {
+  const server = createFakePop3Server({ messages: [popMessage({ uidl: "AAA" })] });
+  const harness = createHarness(server);
+  try {
+    await harness.watcher.checkNow();
+    server.deliver(popMessage({ uidl: "CCC" }));
+    await harness.watcher.checkNow();
+    const envelope = harness.state.messages.find((entry) => entry.key === "pop3:CCC");
+    assert.equal(envelope.inReplyTo, "");
+    assert.deepEqual(envelope.references, []);
+  } finally {
+    await harness.watcher.stop();
+  }
+});
