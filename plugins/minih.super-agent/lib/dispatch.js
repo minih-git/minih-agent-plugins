@@ -76,6 +76,8 @@ function rosterFor(employees) {
           entry[field] = typeof value === "string" ? value : "";
         } else if (field === "projectId") {
           entry[field] = Number.isInteger(value) && value > 0 ? value : null;
+        } else if (field === "busy") {
+          entry[field] = value === true;
         } else {
           entry[field] = Number.isFinite(value) ? value : 0;
         }

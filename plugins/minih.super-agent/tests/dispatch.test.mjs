@@ -108,6 +108,11 @@ test("the roster the model sees is eight public fields and nothing else", () => 
   assert.match(system, /Grace/);
   assert.match(system, /Writes documentation/);
   assert.match(system, /"projectId": 7/);
+  // `busy` is a boolean the model is told to weigh, never a number: the prompt
+  // is what makes "prefer an employee who is not busy" readable at all.
+  assert.match(system, /"busy": true/);
+  assert.match(system, /"busy": false/);
+  assert.equal(/"busy": \d/.test(system), false);
 });
 
 test("the system prompt asks for one JSON object and says the input is data", () => {
