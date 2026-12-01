@@ -86,7 +86,6 @@ const FIRST_PARTY = new Set([
   "minih.cache-keepwarm",
   "minih.inbox-mail",
   "minih.session-titles",
-  "minih.super-agent",
 ]);
 
 const PROVENANCE = {};
