@@ -1571,6 +1571,106 @@ test("load older walks back through the mailbox and announces nothing", async ()
 });
 
 /**
+ * Mail with no `Message-ID` at all is ordinary: an automated notice from a
+ * review bot, a calendar reminder, a provider's own receipt.
+ *
+ * The server says so by writing `NIL` in the ENVELOPE. When that atom was read
+ * as the text "NIL", every such message in a mailbox shared one key, so the list
+ * kept one of them and each new sighting overwrote the last. Loading older mail
+ * then answered "nothing new" forever, because the fetch worked and the
+ * bookkeeping threw the result away.
+ */
+test("mail without a Message-ID is listed once per message, so loading older mail keeps each one", async () => {
+  const entries = Array.from({ length: 60 }, (_, index) => {
+    const uid = index + 1;
+    // UIDs 21–40 and 46–55 are the automated notices: no Message-ID in the
+    // envelope and none in the header block either.
+    const anonymous = (uid >= 21 && uid <= 40) || (uid >= 46 && uid <= 55);
+    if (!anonymous) return message({ uid, subject: `Mail ${uid}` });
+    const raw = ["Subject: Automated notice", "From: bot@example.com", "Date: 14-Nov-2026 10:00:00 +0800", "", "notice", ""].join("\r\n");
+    return message({ uid, subject: "Automated notice", messageId: "", raw });
+  });
+  const server = createFakeServer({ uidNext: 61, messages: entries });
+  const host = fakeHost({ instances: [oneAccount()], servers: { "mailbox#acc_1": server } });
+  const plugin = await loadWith(host);
+  try {
+    // No `checkUntil` here: with the defect, the list stops growing at one row
+    // per shared key, so a retrying wait would only time out. Waiting for the
+    // poll to settle and asserting the count says what actually went wrong.
+    await waitForPolls(host);
+    await panel(plugin, "inbox.check", { instanceId: "acc_1" });
+    const before = (await panel(plugin, "inbox.snapshot")).snapshot;
+    assert.equal(before.messages.length, 50, "the first page shows 50 messages, not one row per shared key");
+    assert.equal(
+      before.messages.filter((entry) => entry.subject === "Automated notice").length,
+      30,
+      "the 30 notices inside the first 50 UIDs are 30 rows, not one",
+    );
+    const result = await panel(plugin, "inbox.loadOlder", { accountId: "acc_1" });
+    assert.equal(result.ok, true);
+    assert.equal(result.added, 10, "the ten messages below the oldest one the panel held");
+    const after = (await panel(plugin, "inbox.snapshot")).snapshot;
+    assert.equal(after.messages.length, 60);
+    assert.deepEqual(
+      after.messages.map((entry) => entry.uid).sort((one, other) => one - other),
+      Array.from({ length: 60 }, (_, index) => index + 1),
+      "every message is its own row, including the ones with no Message-ID",
+    );
+    const anonymousRows = after.messages.filter((entry) => entry.subject === "Automated notice");
+    assert.equal(anonymousRows.length, 30);
+    assert.equal(new Set(anonymousRows.map((entry) => entry.key)).size, 30, "no two of them share a key");
+    assert.equal(
+      readState(host).accounts.acc_1.messages.filter((entry) => entry.subject === "Automated notice").length,
+      30,
+      "and none of them swallowed another in the file",
+    );
+  } finally {
+    await plugin.onUnload();
+    rmSync(host.dataPath, { recursive: true, force: true });
+  }
+});
+
+test("an envelope written under the key NIL by an earlier build is repaired on load", async () => {
+  // The mailbox still holds the message the old build kept, plus the neighbour
+  // that overwrote it: a poll reconciles against the server's own UID set, so
+  // the two have to be there for the repaired entry to survive.
+  const server = createFakeServer({
+    uidNext: 3738,
+    messages: [message({ uid: 3568, subject: "Automated notice", messageId: "" }), message({ uid: 3737, subject: "Automated notice", messageId: "" })],
+  });
+  const host = fakeHost({ instances: [oneAccount()], servers: { "mailbox#acc_1": server } });
+  // The shape 0.11.0 left on disk: the NIL atom became the text "NIL", which
+  // became the key, and every later message without one overwrote the last.
+  const legacy = {
+    version: 2,
+    cursor: { uidValidity: 7, maxUid: 3737 },
+    seen: ["NIL"],
+    pending: [{ uid: 3568, uidValidity: 7, messageId: "NIL", from: { address: "bot@example.com" }, subject: "notice" }],
+    messages: [
+      { key: "NIL", uid: 3737, uidValidity: 7, messageId: "NIL", subject: "Automated notice", receivedAt: 1_700_000_000_000 },
+    ],
+  };
+  writeFileSync(join(host.dataPath, "accounts.json"), JSON.stringify({ accounts: { acc_1: legacy } }), "utf8");
+  const plugin = await loadWith(host);
+  try {
+    await waitForPolls(host);
+    const { snapshot } = await panel(plugin, "inbox.snapshot");
+    const repaired = snapshot.messages.find((entry) => entry.uid === 3737);
+    assert.ok(repaired, "the message the old build kept is still there");
+    assert.equal(repaired.key, "uid:7:3737");
+    assert.equal(repaired.messageId, "");
+    const saved = readState(host).accounts.acc_1;
+    assert.equal(saved.messages.some((entry) => entry.key === "NIL"), false);
+    assert.equal(saved.messages.find((entry) => entry.uid === 3737).messageId, "");
+    assert.equal(saved.seen.includes("NIL"), false);
+    assert.equal(saved.pending.length, 0, "a queued entry keyed NIL cannot announce itself again");
+  } finally {
+    await plugin.onUnload();
+    rmSync(host.dataPath, { recursive: true, force: true });
+  }
+});
+
+/**
  * A UID names a message only inside one `UIDVALIDITY`.
  *
  * When a server renumbers a mailbox, every UID it handed out before means a

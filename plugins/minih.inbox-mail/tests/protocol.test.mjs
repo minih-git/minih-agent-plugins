@@ -80,3 +80,41 @@ test("a SEARCH reply yields its UIDs and an empty one yields none", () => {
   const [empty] = parser.push(bytes("* SEARCH\r\n"));
   assert.deepEqual(parseUntagged(empty).uids, []);
 });
+
+/**
+ * `NIL` on the wire is the server saying "no value", and it is an atom, not a
+ * string: RFC 3501 § 4.2 makes a quoted string always carry content, so a
+ * message-id written `NIL` and one written `"NIL"` are different facts. Reading
+ * them as the same `"NIL"` string is what made every message without a
+ * Message-ID share one key and overwrite its neighbour in the list.
+ */
+test("an ENVELOPE NIL is no value, while a quoted \"NIL\" is the text it is", () => {
+  const parser = createParser();
+  const [tokens] = parser.push(
+    bytes(`* 1 FETCH (UID 4 ENVELOPE (NIL NIL ((NIL NIL "robot" "example.com")) NIL NIL NIL NIL NIL NIL NIL))\r\n`),
+  );
+  const fetch = parseUntagged(tokens);
+  assert.equal(fetch.item.envelope.messageId, "");
+  assert.equal(fetch.item.envelope.subject, "");
+  assert.equal(fetch.item.envelope.date, "");
+  assert.deepEqual(fetch.item.envelope.from, [{ name: "", address: "robot@example.com" }]);
+
+  // The tokenizer distinguishes the two forms, so a quoted `"NIL"` stays: the
+  // field carries four characters, and a message-id really written that way is
+  // kept as written.
+  const [quoted] = parser.push(bytes(`* 1 FETCH (UID 5 ENVELOPE ("NIL" "NIL" NIL NIL NIL NIL NIL NIL NIL "NIL"))\r\n`));
+  const second = parseUntagged(quoted);
+  assert.equal(second.item.envelope.subject, "NIL", "a quoted string is content, not an absence");
+  assert.equal(second.item.envelope.messageId, "NIL");
+});
+
+test("a NIL atom anywhere in a response is null, not the text NIL", () => {
+  const parser = createParser();
+  const [tokens] = parser.push(
+    bytes(`* 1 FETCH (UID 9 BODYSTRUCTURE ("TEXT" "PLAIN" NIL NIL NIL "7BIT" 12 1 NIL NIL NIL))\r\n`),
+  );
+  const list = tokens[3];
+  const structure = list[list.indexOf("BODYSTRUCTURE") + 1];
+  assert.deepEqual(structure.slice(2, 5), [null, null, null]);
+  assert.equal(parseUntagged(tokens).item.structure[2], null);
+});

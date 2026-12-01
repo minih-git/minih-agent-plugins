@@ -127,6 +127,22 @@ function parseAtom(buf, start) {
   return { value: buf.toString("latin1", start, i), next: i };
 }
 
+/**
+ * The atom `NIL`, which RFC 3501 § 4.2 makes the wire's "no value".
+ *
+ * It is an atom, not a quoted string: a field written `NIL` has no value, and
+ * one written `"NIL"` carries the four characters. Returning the string "NIL"
+ * for both is what let every message without a `Message-ID` share the key
+ * "NIL" and overwrite its neighbour in the list, so an atom comes back as
+ * `null` and a quoted string keeps its text.
+ */
+const NIL_ATOM = "NIL";
+
+/** Whether an atom's own bytes spell `NIL`, compared without case. */
+function isNilAtom(value) {
+  return value.length === NIL_ATOM.length && value.toUpperCase() === NIL_ATOM;
+}
+
 /** A parenthesised list, recursively. `next` points just past the `)`. */
 function parseList(buf, start) {
   const values = [];
@@ -161,7 +177,12 @@ function parseToken(buf, start) {
     }
     return literal;
   }
-  return parseAtom(buf, start);
+  const atom = parseAtom(buf, start);
+  // Only an unquoted `NIL` is the wire's "no value". A quoted one took the
+  // branch above and keeps its four characters, because that is what a sender
+  // wrote into the header.
+  if (atom && isNilAtom(atom.value)) return { value: null, next: atom.next };
+  return atom;
 }
 
 /** One complete response: tokens, plus the offset just past its CRLF. */
@@ -395,11 +416,11 @@ function hasAttachments(structure) {
       if (typeof child !== "string") continue;
       const upper = child.toUpperCase();
       if (upper === "ATTACHMENT") return true;
-      // A `("FILENAME" "x.pdf")` or `("NAME" "y.png")` parameter pair. `NIL` is
-      // the server saying "no value", not a file called NIL.
+      // A `("FILENAME" "x.pdf")` or `("NAME" "y.png")` parameter pair. A `NIL`
+      // here is already `null` from the tokenizer, so only real text counts.
       if (upper === "FILENAME" || upper === "NAME") {
         const next = node[i + 1];
-        if (typeof next === "string" && next.trim() && next.toUpperCase() !== "NIL") return true;
+        if (typeof next === "string" && next.trim()) return true;
       }
     }
     return false;

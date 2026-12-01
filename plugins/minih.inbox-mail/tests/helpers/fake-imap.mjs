@@ -87,12 +87,21 @@ export function message({
   };
 }
 
+/**
+ * The ten `ENVELOPE` fields, in the order RFC 3501 § 7.4.2 fixes them.
+ *
+ * A field a real server has no value for is the atom `NIL`, never an empty
+ * quoted string — an empty string is a value. A message with no `Message-ID`
+ * therefore says `NIL` here, which is what a Tencent or Dovecot mailbox sends
+ * for an automated notice, and what the plugin has to read as "no id".
+ */
 function envelopeOf(entry) {
   const name = entry.rawName ?? entry.from.name;
   const subject = entry.rawSubject ?? entry.subject;
+  const field = (value) => (value === undefined || value === null || value === "" ? "NIL" : quote(value));
   return [
-    quote(entry.date),
-    quote(subject),
+    field(entry.date),
+    field(subject),
     addressList({ ...entry.from, name }),
     addressList({ ...entry.from, name }),
     addressList({ ...entry.from, name }),
@@ -100,7 +109,7 @@ function envelopeOf(entry) {
     addressSeq(entry.cc),
     "NIL",
     "NIL",
-    quote(entry.messageId),
+    field(entry.messageId),
   ].join(" ");
 }
 

@@ -44,7 +44,7 @@ in this repository.
 | `minih.personal-knowledge` (`Personal Knowledge`) | 0.8.0 | minih-git | MIT | this repository |
 | `minih.selection-translate` (`Selection Translate`) | 0.3.2 | minih-git | MIT | this repository |
 | `minih.cache-keepwarm` (`Cache keep-warm`) | 0.1.0 | minih-git | MIT | this repository |
-| `minih.inbox-mail` (`Mail Assistant`) | 0.10.0 | minih-git | MIT | this repository |
+| `minih.inbox-mail` (`Mail Assistant`) | 0.11.1 | minih-git | MIT | this repository |
 | `minih.session-titles` (`Session Titles`) | 0.1.0 | minih-git | MIT | this repository |
 | `pi.file-manager` (`File Manager`) | 0.9.0 | Tioit-Wang | not declared by the author | not published by the author |
 
@@ -99,6 +99,13 @@ below a cosine floor (0.35 by default, `scoreThreshold` in `embedding.json`) no
 longer enters the fusion. It adds no permission, no data-format change, and no
 new Desktop requirement. See `docs/adr/0004-progressive-context-pack.md` in the
 plugin.
+
+`minih.inbox-mail` 0.11.1 reads the IMAP atom `NIL` as "no value" instead of the
+text "NIL", which is what made every message without a `Message-ID` share one
+key: each new one overwrote the last, so "load older" reported nothing new. Such
+a message is now keyed by its UID, a stored `NIL` entry is repaired on load
+rather than reset, and the composer is a centred dialog instead of a bottom-right
+sheet over a dimmed panel. No new permissions or Desktop requirement.
 
 `minih.inbox-mail` 0.10.0 reconciles inboxes with the server, repairs missing
 envelopes, refreshes IMAP flags and removes mail that left the inbox. Historical

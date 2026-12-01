@@ -1439,16 +1439,17 @@ input {
  * lives. On a narrow panel it becomes the whole surface, because a form with
  * recipient chips needs the width.
  *
- * The card is anchored bottom-right — the place every mail client puts a new
- * message — and its body grows with the window up to a comfortable measure.
+ * The card is centred over a dimmed backdrop: it is a dialog, and a modal sheet
+ * pinned to one corner with the whole window dimmed behind it reads as a
+ * misplaced popup. Its body grows with the window up to a comfortable measure.
  */
 .compose-backdrop {
   position: fixed;
   inset: 0;
   z-index: 40;
   display: flex;
-  align-items: flex-end;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: center;
   padding: 18px 20px 20px;
   background: rgba(8, 10, 14, 0.42);
 }

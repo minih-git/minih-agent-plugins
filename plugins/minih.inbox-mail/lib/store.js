@@ -138,6 +138,15 @@ function normalizeAddresses(raw) {
 }
 
 /**
+ * The key 0.11.0 gave a message whose ENVELOPE had no `Message-ID`.
+ *
+ * It is not a Message-ID at all: it is the wire atom `NIL` read as text. A file
+ * written by that build is repaired on load, so the entry becomes the UID key it
+ * should have had and stops standing in for every other message without an id.
+ */
+const NIL_KEY = "NIL";
+
+/**
  * One stored envelope, normalized; `null` when it cannot name a message.
  *
  * Everything here is bounded: a mailbox cannot make this file grow past
@@ -149,12 +158,19 @@ function normalizeEnvelope(raw) {
   if (!key) return null;
   const uid = Number.isInteger(raw.uid) ? raw.uid : null;
   if (uid === null) return null;
+  const uidValidity = Number.isInteger(raw.uidValidity) ? raw.uidValidity : null;
   const from = raw.from && typeof raw.from === "object" ? raw.from : {};
+  // 0.11.0 read the wire's `NIL` as the text "NIL" and used it as the key, so
+  // every message without a `Message-ID` in one mailbox shared one entry and
+  // each new sighting overwrote the last. Such a file still names one message
+  // this way: it becomes the UID key it always should have had, and its
+  // `messageId` is cleared, so it cannot swallow the next message that has none.
+  const repaired = key === NIL_KEY;
   return {
-    key,
+    key: repaired ? `uid:${uidValidity ?? 0}:${uid}` : key,
     uid,
-    uidValidity: Number.isInteger(raw.uidValidity) ? raw.uidValidity : null,
-    messageId: text(raw.messageId, MAX_MESSAGE_ID),
+    uidValidity,
+    messageId: repaired ? "" : text(raw.messageId, MAX_MESSAGE_ID),
     from: {
       name: text(from.name, MAX_NAME),
       address: text(from.address, MAX_ADDRESS),
@@ -189,12 +205,16 @@ function normalizeState(raw) {
   if (cursor && typeof cursor === "object" && Number.isInteger(cursor.uidValidity) && Number.isInteger(cursor.maxUid)) {
     base.cursor = { uidValidity: cursor.uidValidity, maxUid: cursor.maxUid };
   }
+  // A `NIL` in either list is the same defect: it names no message, so keeping it
+  // would silence every future message that also has no `Message-ID`. Both are
+  // dropped, and the entries around them are untouched.
   if (Array.isArray(raw.seen)) {
-    base.seen = raw.seen.filter((id) => typeof id === "string" && id).slice(-SEEN_LIMIT);
+    base.seen = raw.seen.filter((id) => typeof id === "string" && id && id !== NIL_KEY).slice(-SEEN_LIMIT);
   }
   if (Array.isArray(raw.pending)) {
     base.pending = raw.pending
       .filter((entry) => entry && typeof entry === "object" && typeof entry.messageId === "string")
+      .filter((entry) => entry.messageId !== NIL_KEY)
       .slice(-PENDING_LIMIT);
   }
   if (Array.isArray(raw.messages)) {
@@ -321,12 +341,18 @@ function pop3Remember(state, uidl) {
  * `Message-ID` is what the sender chose and what survives a reconnect, so it is
  * preferred; a message without one falls back to its UID inside its own
  * `UIDVALIDITY`, which is just as stable for as long as the mailbox is.
+ *
+ * `"NIL"` is never an id: it is what 0.11.0 stored for the wire atom that means
+ * "no Message-ID", and it is refused here as well as repaired on load, so a
+ * caller that still hands one over cannot key a mailbox's mail on it.
  */
 function messageKey(message) {
   // A POP3 message has no UID to fall back on: its message number only holds
   // inside one session, so its caller passes the UIDL-derived key it computed.
-  if (typeof message.key === "string" && message.key) return message.key;
-  if (typeof message.messageId === "string" && message.messageId) return message.messageId;
+  if (typeof message.key === "string" && message.key && message.key !== NIL_KEY) return message.key;
+  if (typeof message.messageId === "string" && message.messageId && message.messageId !== NIL_KEY) {
+    return message.messageId;
+  }
   return `uid:${message.uidValidity ?? 0}:${message.uid}`;
 }
 

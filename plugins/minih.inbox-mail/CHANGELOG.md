@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.11.1
+
+- **Older mail loads again when messages have no Message-ID.** A server that has
+  no `Message-ID` for a message says so with the IMAP atom `NIL`, and that atom
+  was read as the text "NIL". Every such message in a mailbox — an automated
+  notice from a review bot, a calendar reminder, a provider's receipt — was then
+  filed under the same key, so each new one overwrote the last, and "load older"
+  reported nothing new however many times it was pressed. `NIL` is now read as
+  "no value" throughout the protocol layer, and a message without an id is keyed
+  by its UID as it always should have been.
+- **The existing file is repaired, not reset.** An envelope 0.11.0 stored under
+  the key `NIL` loads as the UID key it should have had, with its `messageId`
+  cleared, so it stops standing in for every later message that has none. A
+  `NIL` entry in the already-reported set or the digest queue is dropped; the
+  entries around it are untouched, and nothing has to be deleted by hand.
+- **The composer is a centred dialog.** It used to be pinned to the bottom-right
+  corner while dimming the whole panel behind it, which reads as a popup that
+  landed in the wrong place. It is now centred, and the backdrop is kept. A
+  narrow panel still gives it the whole surface.
+
 ## 0.11.0
 
 - **An address book of your own.** The composer's To, Cc and Bcc fields suggest
